@@ -262,6 +262,9 @@ class ApiClient:
             "POST", "/api/v1/hust/doe/inference/startInference", payload=payload,
         )
 
+    def objective_library(self) -> dict[str, Any]:
+        return self.request("GET", "/api/v1/hust/doe/optimize/templates")
+
     def start_optimization(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self.request("POST", "/api/v1/hust/doe/optimize/start", payload=payload)
 

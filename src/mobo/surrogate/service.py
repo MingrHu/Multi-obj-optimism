@@ -11,30 +11,18 @@
 from __future__ import annotations
 
 import time
-import shutil
 from datetime import datetime
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from mobo.common import task_store
 from mobo.common.logging import logger
-from mobo.common.paths import model_family_dir
+from .artifacts import _snapshot_model_artifacts
+from .families import TRAINING_DISPATCH as _INDEX_MAP
 from .hyperparameters import normalize_model_params
 from .interface import Doe_surrogateModel
 from .common import model_output_dir
 
 _KIND = "surrogate"
-
-# 协议 model_index -> (底层 which_model 下标, 模型族名)
-# 协议: 0-PRG 1-SVR 2-RF 3-KM 4-DNN
-# 底层 which_model: 0-KM 1-DNN 2-PRG 3-SVR 4-RF
-_INDEX_MAP = {
-    0: (2, "PRG"),
-    1: (3, "SVR"),
-    2: (4, "RF"),
-    3: (0, "KM"),
-    4: (1, "DNN"),
-}
 
 # 训练续跑所需的参数键（三路解析：记录 > 传入 > 报错）
 _REQUIRED_TRAIN_KEYS = ("data_file", "vars_out", "n_vars", "model_index", "biz_params")
@@ -42,39 +30,6 @@ _REQUIRED_TRAIN_KEYS = ("data_file", "vars_out", "n_vars", "model_index", "biz_p
 
 def _new_model_id() -> str:
     return "tr_" + datetime.now().strftime("%Y%m%d_%H%M_%S%f")[:-3]
-
-
-def _snapshot_model_artifacts(
-    model_id: str,
-    family: str,
-    target_names: List[str],
-    source_override: Optional[str] = None,
-    destination_override: Optional[str] = None,
-) -> tuple[str, Dict[str, str]]:
-    """把共享模型族目录中的本次训练产物复制到 model_id 专属目录。"""
-    source_dir = Path(source_override) if source_override else model_family_dir(family)
-    destination_dir = (
-        Path(destination_override)
-        if destination_override
-        else Path(task_store.state_path(model_id)).parent / "models"
-    )
-    destination_dir.mkdir(parents=True, exist_ok=True)
-    extension = "keras" if family == "DNN" else "pkl"
-    model_paths: Dict[str, str] = {}
-
-    for target_name in target_names:
-        filenames = [
-            f"{target_name}_model.{extension}",
-            f"{target_name}_scalers.pkl",
-        ]
-        for filename in filenames:
-            source = source_dir / filename
-            if not source.is_file():
-                raise FileNotFoundError(f"训练完成但未找到模型产物：{source}")
-            shutil.copy2(source, destination_dir / filename)
-        model_paths[target_name] = str(destination_dir / filenames[0])
-
-    return str(destination_dir), model_paths
 
 
 def train_surrogate(

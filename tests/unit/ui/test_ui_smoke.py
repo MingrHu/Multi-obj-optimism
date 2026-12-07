@@ -8,10 +8,56 @@ from pathlib import Path
 import pytest
 
 
+def _apply_test_plan(page):
+    from mobo.optimization.objective_library import objective_catalog
+
+    outputs = page.objective_outputs
+    page.apply_objective_plan({
+        "template_id": "custom",
+        "terms": [{"target": name, "name": name, "rule": "min", "weight": 1 / len(outputs)}
+                  for name in outputs],
+    }, objective_catalog())
+
+
 def test_pyside_application_module_imports_when_gui_extra_is_installed():
     pytest.importorskip("PySide6")
     module = importlib.import_module("work_platform.mobo_ui.app")
     assert callable(module.main)
+
+
+def test_objective_dialog_binds_subset_and_schema_change_invalidates_plan(monkeypatch):
+    pytest.importorskip("PySide6")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from mobo.optimization.objective_library import objective_catalog
+
+    module = importlib.import_module("work_platform.mobo_ui.app")
+    app = QApplication.instance() or QApplication([])
+    page = module.OptimizationPage(module.QThreadPool.globalInstance(), lambda: None)
+    schema = {"inputs": [{"name": "x", "lower": 0, "upper": 1}], "outputs": ["晶粒", "载荷"]}
+    page.set_schema(schema)
+    catalog = objective_catalog()
+    dialog = module.ObjectivePlanDialog(catalog, page.objective_outputs, None, "single", page)
+    dialog.select_preset(dialog.presets.findText("改善内外圈圆度"))
+    assert {row[0] for row in dialog.rows if row[1].isChecked()} == {"roundness_inner", "roundness_outer"}
+    for row in dialog.rows:
+        row[1].setChecked(False)
+    _, check, field, rule, values = next(row for row in dialog.rows if row[0] == "average_grain_size")
+    check.setChecked(True)
+    field.setCurrentIndex(field.findData("晶粒"))
+    rule.setCurrentIndex(rule.findData("target"))
+    assert values[0].isEnabled() and not values[1].isEnabled()
+    dialog.apply()
+    assert dialog.plan is None
+    values[0].setText("45")
+    dialog.apply()
+    assert dialog.plan["terms"] == [{"target": "average_grain_size", "name": "晶粒", "rule": "target",
+                                     "value": 45.0, "weight": 1.0}]
+    page.apply_objective_plan(dialog.plan, catalog)
+    assert page.validate_configuration()
+    page.set_schema(schema)
+    assert not page.validate_configuration()
+    app.processEvents()
 
 
 def test_ui_assets_resolve_when_desktop_entry_imports_top_level_package(monkeypatch):
@@ -300,7 +346,8 @@ def test_model_schema_uses_explicit_column_roles_and_populates_optimization(monk
     optimization_page = module.OptimizationPage(pool, lambda: None)
     optimization_page.set_schema(schema)
     assert optimization_page.variables.rows() == [["workpiece_temperature", "900", "1100"]]
-    assert [row[0] for row in optimization_page.objectives.rows()] == ["load", "roundness"]
+    assert optimization_page.objective_outputs == ["load", "roundness"]
+    assert optimization_page.objectives.rowCount() == 0
     app.processEvents()
 
 
@@ -445,7 +492,8 @@ def test_optimization_selection_loads_persisted_training_schema(monkeypatch):
     assert page.doe_id.currentText() == "唯一任务"
     assert page.doe_id.currentData() == "trained-1"
     assert page.variables.rows() == [["工件温度", "900", "1100"], ["压下速度", "10", "50"]]
-    assert [row[0] for row in page.objectives.rows()] == ["载荷", "晶粒尺寸", "圆度"]
+    assert page.objective_outputs == ["载荷", "晶粒尺寸", "圆度"]
+    assert not page.start_button.isEnabled()
     app.processEvents()
 
 
@@ -1364,8 +1412,8 @@ def test_optimization_tables_use_structured_editors_and_live_validation(monkeypa
     })
     page.mode.setCurrentIndex(page.mode.findData("single"))
 
-    assert isinstance(page.objectives.itemDelegateForColumn(1), module.ChoiceDelegate)
-    assert isinstance(page.objectives.itemDelegateForColumn(2), module.NumericDelegate)
+    assert not page.validate_configuration()
+    _apply_test_plan(page)
     assert isinstance(page.variables.itemDelegateForColumn(1), module.NumericDelegate)
     assert [row[2] for row in page.objectives.rows()] == ["0.5", "0.5"]
     assert page.validate_configuration()
@@ -1607,6 +1655,8 @@ def test_training_and_optimization_buttons_follow_runtime_state(monkeypatch):
         "outputs": ["load"],
     })
     optimization_page.update_progress({"status": "not_started", "progress": 0})
+    assert not optimization_page.start_button.isEnabled()
+    _apply_test_plan(optimization_page)
     assert optimization_page.start_button.isEnabled()
     assert not optimization_page.stop_button.isEnabled()
     optimization_page.update_progress({"status": "running", "progress": 10})
@@ -1935,6 +1985,7 @@ def test_ga_and_ppo_have_separate_parameter_panels_and_payloads(monkeypatch):
         "outputs": ["load"],
     })
     page.ga_population.setValue(80)
+    _apply_test_plan(page)
     page.ga_offspring.setValue(30)
     page.ga_generations.setValue(100)
     page.ga_early_threshold.setValue(10.0)
@@ -1944,6 +1995,7 @@ def test_ga_and_ppo_have_separate_parameter_panels_and_payloads(monkeypatch):
     assert "NSGA-II" in page.algorithm_parameter_hint.text()
     page.start_optimization()
     ga_payload = captured[0]
+    assert ga_payload["objective_plan"] == page.objective_plan
     assert page.optimization_state == "queued"
     assert page.start_button.text() == "正在优化…"
     assert not page.start_button.isEnabled()

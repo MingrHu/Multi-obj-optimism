@@ -1,5 +1,3 @@
-#  @author MingrHu
-#  @date   2026-11-07
 """从独立输入目录和结果目录按工况编号配对复制 DEFORM 初态与终态 KEY"""
 
 from os import name as platform_name
@@ -8,11 +6,6 @@ from shutil import copy2
 from tempfile import TemporaryDirectory
 
 
-#  @brief  读取终端路径并接受带引号的粘贴内容
-#  @param  prompt 终端提示
-#  @return 用户指定的绝对路径
-#  @author MingrHu
-#  @date   2026-11-07
 def read_path(prompt: str) -> Path:
     value = input(prompt).strip()
     if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
@@ -22,13 +15,6 @@ def read_path(prompt: str) -> Path:
     return Path(value).expanduser().resolve()
 
 
-#  @brief  按文件检查并补齐工况的输入初态和求解终态 KEY
-#  @param  initial 直接包含工件名称加编号 KEY 文件的 input_keys 目录
-#  @param  source 直接包含数字工况子目录的终态 result_keys 目录
-#  @param  output 保存数字工况目录的目标根目录
-#  @return 已复制工况数和跳过工况数
-#  @author MingrHu
-#  @date   2026-11-07
 def extract_key_pairs(initial: Path, source: Path, output: Path) -> tuple[int, int]:
     initial, source, output = initial.resolve(), source.resolve(), output.resolve()
     for directory in (initial, source):
@@ -53,7 +39,6 @@ def extract_key_pairs(initial: Path, source: Path, output: Path) -> tuple[int, i
             print(f"跳过工况 {case.name}，需要唯一的 _terminal.KEY 文件，实际 {len(terminals)} 个")
             continue
         terminal = terminals[0]
-        # 从终态文件名直接移除后缀 不猜测材料名称或数字前缀
         prefix = terminal.name.removesuffix("_terminal.KEY")
         if not prefix.endswith(case.name):
             print(f"跳过工况 {case.name}，终态文件名与工况编号不匹配：{terminal.name}")
@@ -111,10 +96,6 @@ def extract_key_pairs(initial: Path, source: Path, output: Path) -> tuple[int, i
     return copied, len(cases) - copied
 
 
-#  @brief  交互读取输入输出目录并显示复制汇总
-#  @return 退出码 0 表示所有工况复制成功 1 表示失败或存在跳过
-#  @author MingrHu
-#  @date   2026-11-07
 def main() -> int:
     try:
         initial = read_path("请输入初态 input_keys 目录（直接包含 KEY 文件）：")

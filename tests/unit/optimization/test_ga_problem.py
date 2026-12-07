@@ -28,6 +28,22 @@ def test_empty_objectives_raises(fake_scaler_cls):
         SurrogateOptimizationProblem(objectives=[], scalers={"scaler_X": fake_scaler_cls([0], [1])})
 
 
+@pytest.mark.parametrize("mode,expected", [("single", [[0.5], [0.0]]), ("multi", [[1], [0]])])
+def test_interval_objective_keeps_raw_constraints_and_results(fake_scaler_cls, fake_model_cls, mode, expected):
+    problem = SurrogateOptimizationProblem(
+        objectives=[ObjectiveSpec("y", fake_model_cls([1]), 0,
+                                  function={"rule": "interval", "low": 11, "high": 13})],
+        scalers={"scaler_X": fake_scaler_cls([0], [1]), "scaler_y_0": fake_scaler_cls([10], [2])},
+        constraints=[ConstraintSpec("y", "upper", 11)], objective_mode=mode, objective_weights=[1],
+    )
+    rows = np.array([[0], [1]])
+    out = {}
+    problem._evaluate(rows, out)
+    np.testing.assert_allclose(out["F"], expected)
+    np.testing.assert_allclose(out["G"], [[-1], [1]])
+    np.testing.assert_allclose(problem.predict_raw_objectives(rows), [[10], [12]])
+
+
 def test_missing_scaler_x_raises(fake_model_cls):
     with pytest.raises(KeyError):
         SurrogateOptimizationProblem(

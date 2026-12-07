@@ -21,7 +21,7 @@ from mobo.optimization.convergence import ga_callback
 
 from .operators import AdaptiveSBX
 from .problem import ConstraintSpec, ObjectiveSpec, SurrogateOptimizationProblem
-from .run import _load_model, _load_scalers
+from mobo.surrogate.artifacts import _load_model, _load_scalers
 
 
 def _write_solutions(
@@ -117,8 +117,8 @@ def run_parameterized_nsga2(
     scalers = joblib_load(scalers_path)
 
     objectives = []
-    minimize_by_name = {
-        item["name"]: item["minimize"] for item in request["objective_config"]
+    config_by_name = {
+        item["name"]: item for item in request["objective_config"]
     }
     for name in objective_names:
         target_dir = directory_for(name)
@@ -129,7 +129,8 @@ def run_parameterized_nsga2(
             name=name,
             model=_prepare_model_for_optimization(_load_model(target_dir, name)),
             y_index=y_index,
-            minimize=minimize_by_name[name],
+            minimize=config_by_name[name]["minimize"],
+            function=config_by_name[name].get("function"),
             scaler_x=target_scalers["scaler_X"],
             scaler_y=target_scalers.get(f"scaler_y_{y_index}", target_scalers.get("scaler_y_0")),
         ))

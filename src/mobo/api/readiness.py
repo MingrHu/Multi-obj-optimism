@@ -18,7 +18,7 @@ def _load_components() -> dict[str, str]:
     import pyDOE
 
     from mobo.automation.sampling import generate_samples
-    from mobo.optimization.ga.run import _load_model
+    from mobo.surrogate.artifacts import _load_model
     from mobo.optimization.rl.parameterized import run_parameterized_rl
     from mobo.optimization.service import run_optimization
     from mobo.surrogate.evaluate import SurrogateModelEvaluator

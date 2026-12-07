@@ -11,14 +11,12 @@ from .errors import ConflictError
 
 @dataclass
 class RunningTask:
-    # 每个后台任务同时保存执行线程和供业务循环检查的取消事件
     thread: threading.Thread
     cancel: threading.Event
 
 
 class TaskRegistry:
     def __init__(self) -> None:
-        # DOE 标识和操作类型共同组成键 因此同一 DOE 可区分训练与优化
         self._tasks: dict[tuple[str, str], RunningTask] = {}
         self._lock = threading.Lock()
 
@@ -41,7 +39,6 @@ class TaskRegistry:
         try:
             target(cancel)
         finally:
-            # 无论正常完成 中止或异常都移除运行时记录 避免后续请求误判仍在运行
             with self._lock:
                 self._tasks.pop(key, None)
 
@@ -50,7 +47,7 @@ class TaskRegistry:
             task = self._tasks.get((doe_id, operation))
             if not task or not task.thread.is_alive():
                 return False
-            # 只设置协作式取消信号 业务层会在安全检查点结束任务并更新落盘状态
+            # 返回成功仅表示已请求取消，终态由工作线程写入
             task.cancel.set()
             return True
 

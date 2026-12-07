@@ -17,7 +17,10 @@
 
 ## 目录与命名约定
 
-- 采用 **src-layout 单包**：所有代码位于 `src/mobo/...`，可 `pip install -e .`。
+- 后端采用 **src-layout 单包**，位于 `src/mobo/`，支持 `pip install -e .`。桌面端位于
+  `work_platform/mobo_ui/`，仓库维护工具位于 `tools/`。
+- 修改前按职责定位入口、规范与测试，见[文档导航](docs/README.md)。运行
+  `python -m pytest tests/unit/test_architecture.py --no-cov` 可单独检查跨层导入。
 - 文件名统一 **snake_case**（如 `random_forest.py`、`problem.py`）。
 - **函数名 / 类名保持历史命名不变**（如 `dnn_run`、`Doe_surrogateModel`、`NSGA2_run`、
   `DeformConfig`、`ForgingEnv`），即使不符合 PEP 8，也不擅自改名，以免影响引用习惯与 diff。
@@ -69,7 +72,7 @@
 ## 测试约定
 
 - 测试位于 `tests/`：`unit/`（快速、无外部依赖）与 `integration/`（依赖 `data/` 产物）。
-- 运行：`pytest -m "not slow"`（默认）；完整：`pytest`。
+- 默认运行 `pytest -m "not slow"`。需要包含耗时用例时用 `pytest -m "slow or not slow"` 覆盖默认筛选。
 - **测试前必须复核 Python 环境**：不得因当前终端未激活、`PATH` 未包含 Python，或某一个
   启动入口执行失败，就判断仓库 `.venv` 不可用。应先按仓库安装脚本的使用方式激活环境，
   再检查解释器实际路径、Python 版本和目标依赖导入，并实际执行一个最小测试。

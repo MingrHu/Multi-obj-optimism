@@ -16,4 +16,14 @@
 | 桌面界面 | [ui/DESKTOP_UI.md](ui/DESKTOP_UI.md) | Windows 工作台的信息架构、运行边界与交互约定 |
 | 模型研究 | [research/RING_SURROGATE_MODEL_RESULTS.md](research/RING_SURROGATE_MODEL_RESULTS.md) | 三个碾环数据集的代理模型、超参数与定向测试 R² |
 
-文档公共表面检查方式见 [tools/README.md](../tools/README.md)。
+## 按改动定位代码和验证入口
+
+| 改动 | 代码入口 | 对应测试 |
+|---|---|---|
+| HTTP 请求与持久化 | [api](../src/mobo/api)，优化参数校验见 [optimization_validation.py](../src/mobo/api/optimization_validation.py) | [HTTP 和协议示例](../tests/unit/api) |
+| 优化规则与算法 | [optimization](../src/mobo/optimization) | [目标库、GA、PPO 与收敛曲线](../tests/unit/optimization) |
+| 桌面页面与表格 | [桌面端](../work_platform/mobo_ui)，共享表格见 [tables.py](../work_platform/mobo_ui/tables.py) | [UI 测试](../tests/unit/ui) |
+| 本机仿真任务 | [automation](../src/mobo/automation) | [自动化测试](../tests/unit/automation) |
+| 分层与质量工具 | [架构说明](ARCHITECTURE.md)、[质量检查入口](../tools/README.md) | [分层契约](../tests/unit/test_architecture.py)、[工具测试](../tests/unit/tools) |
+
+历史实施方案保存在 [plans](plans)，当前行为以对应模块文档和测试为准。

@@ -36,6 +36,7 @@ Docker 环境可执行 `docker compose up --build -d`，容器会自动使用 Gu
 | **`POST /api/v1/hust/doe/train/stop`** | **`id`** | **发出训练中止请求** |
 | **`POST /api/v1/hust/doe/train/startTrain`** | **见下文** | **后台训练并评价** |
 | **`POST /api/v1/hust/doe/inference/startInference`** | **`id`, `inputs`, `fields?`, `training_run_id?`, `model_id?`** | **指定训练轮次和模型进行批量推理，返回结果与耗时** |
+| `GET /api/v1/hust/doe/optimize/templates` | 无 | 查询可复用的目标函数和任务模板，见第9节 |
 | **`POST /api/v1/hust/doe/optimize/start`** | **`id`, `training_run_id?`, `target_model_ids` 等，见第9节** | **按输出绑定模型后提交优化，返回新的优化 `run_id`** |
 | **`POST /api/v1/hust/doe/optimize/stop`** | **`id`** | **发出优化中止请求** |
 | **`GET /api/v1/hust/doe/optimize/getById`** | **`id`** | **查询当前优化状态及全部历史轮次的参数与结果索引** |
@@ -1209,8 +1210,9 @@ DOE 不存在返回 HTTP 404：
 
 单个样本使用一维数值数组，多输出请并发请求：
 
+载荷请求
+
 ```json
-// 请求1
 {
   "id": "doe_20260622_001",
   "training_run_id": "train_1a2b3c4d5e6f",
@@ -1218,12 +1220,16 @@ DOE 不存在返回 HTTP 404：
   "inputs": [0.25, 18.6, 1120, 220, 240, 22.5, 18.3],
   "fields": ["载荷"]
 }
-// 请求2
+```
+
+晶粒请求
+
+```json
 {
   "id": "doe_xxx",
   "training_run_id": "train_xxx",
   "model_id": "grain_rf_id",
-  "inputs": [[...]],
+  "inputs": [0.25, 18.6, 1120, 220, 240, 22.5, 18.3],
   "fields": ["晶粒"]
 }
 ```
@@ -1259,8 +1265,9 @@ DOE 不存在返回 HTTP 404：
 
 推理成功返回 HTTP 200。即使只推理一个样本，每个输出目标仍使用数组返回：
 
+载荷响应
+
 ```json
-// resp1
 {
   "code": 0,
   "message": "推理完成",
@@ -1283,7 +1290,11 @@ DOE 不存在返回 HTTP 404：
     }
   }
 }
-// resp2
+```
+
+晶粒响应
+
+```json
 {
   "code": 0,
   "message": "推理完成",
@@ -1371,6 +1382,40 @@ DOE 尚无可用模型或指定的 `model_id` 不属于当前 DOE 时返回 HTTP
 ## 9 优化任务提交与开始
 
 **POST /api/v1/hust/doe/optimize/start**
+
+### 使用目标函数库
+
+`GET /api/v1/hust/doe/optimize/templates` 可独立查询，无需 DOE。响应的 `data.rules` 为函数代码到名称的映射。
+`data.templates[]` 包含 `id`、`name`、目标代码到说明的映射 `targets`、`use_training_outputs` 和 `presets`。每个预设组合由名称及一组目标代码构成，客户端可继续增减目标或调整规则。
+内置 7075、GH4169 单工步和 TC4 多工步模板各有五项可选目标；`custom` 模板以所选训练轮次的输出名称作为目标代码。
+
+桌面工作台启动前必须应用目标方案。HTTP 客户端可在启动请求中用以下 `objective_plan` 字段整体替代原有的 `objectives` 和 `constraints`。同一请求混用两种形式返回 400。其余模型、训练轮次、变量边界和算法参数与本节示例相同。
+
+```json
+{
+  "objective_plan": {
+    "template_id": "gh4169-ring-single-task-1",
+    "terms": [
+      {"target":"average_grain_size","name":"晶粒尺寸","rule":"target","value":45,"weight":1},
+      {"target":"die_load_y","name":"载荷","rule":"constraint","upper":2000000}
+    ]
+  }
+}
+```
+
+示例数字仅演示输入格式。每项用 `target` 指定模板目标、`name` 绑定实际训练输出。每个目标及每个绑定输出在同一方案中只能出现一次。至少选择一个计分目标，支持任意非空子集。规则如下。
+
+| rule | 参数 | 优化含义 |
+| --- | --- | --- |
+| min / max | weight | 最小化或最大化预测值 |
+| target | value、weight | 最小化预测值与给定值的绝对偏差 |
+| interval | low、high、weight | 区间内代价为 0，区间外代价为到最近端点的距离 |
+| constraint | lower 或 upper | 该输出仅参与约束 |
+
+任意计分目标也可填写约束 `lower`、`upper`。区间端点及约束值均使用模型输出的原始单位。
+权重取有限数值 0 至 1，单目标与 PPO 的计分权重之和须为 1；多目标对各项独立排序。
+单目标与 PPO 对偏差和区间距离按训练输出的标准差缩放；直接最小化或最大化沿用训练标准化器。
+结果表保存各计分输出的原始预测值。方案快照保存在对应优化轮次的 `request.objective_plan`，可通过第 11 节的历史接口读取。
 
 接口支持标准化加权单目标、Pareto 多目标和 PPO 强化学习三种模式。调用方提交目标、约束、设计变量和 `target_model_ids`，后端从 DOE 训练记录推导完整字段顺序和变量下标。`target_model_ids` 必须为该训练轮次的每个输出显式选择一个候选模型；优化时每个输出分别加载所选模型及其 X/Y 标准化器和超参数。`model_id` 不再用于优化提交。下列示例显式指定 `training_run_id`，其值来自第4节训练提交响应的 `data.run_id`；省略时自动绑定本 DOE 最近完成的训练轮次。
 
@@ -1503,7 +1548,8 @@ PPO 的观测是当前设计变量，动作是相对于变量范围的增量。�
 | `training_run_id` | string | 否 | 指定本 DOE 下已经完成的训练轮次；不传或空字符串使用最近完成的训练轮次 |
 | `target_model_ids` | object | 是 | 键为该训练轮次的全部输出字段，值为各输出选用的候选 `model_id`；不得缺失、多传或引用其他轮次模型 |
 | `mode` | string | 是 | `single`、`multi` 或 `reinforcement_learning` |
-| `objectives` | object array | 是 | 优化目标配置，名称必须是所选模型的输出字段 |
+| `objective_plan` | object | 二选一 | 模板和绑定后的目标方案，详见本节“使用目标函数库” |
+| `objectives` | object array | 二选一 | 直接配置目标，名称必须是所选模型的输出字段 |
 | `objectives[].name` | string | 是 | 输出目标名称 |
 | `objectives[].direction` | string | 是 | `min` 或 `max` |
 | `objectives[].weight` | number | Single和RL是 | 非负权重，总和必须为1 |

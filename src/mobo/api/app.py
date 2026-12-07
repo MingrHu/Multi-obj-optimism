@@ -10,9 +10,8 @@ from . import readiness
 
 
 def create_app(config: dict | None = None) -> Flask:
-    # 在Gunicorn开始处理多线程请求前完成DOE全部运行依赖的首次加载
+    # 在 Gunicorn 开始处理并发请求前预加载运行依赖
     readiness.load_runtime_dependencies()
-    # 使用应用工厂便于生产部署 测试环境也可以传入独立配置
     app = Flask(__name__)
     app.json.sort_keys = False
     if config:
@@ -22,7 +21,7 @@ def create_app(config: dict | None = None) -> Flask:
     from . import service
     from .handler import doe_api, register_error_handlers
 
-    # 后台线程不跨进程重启恢复；生产启动时收敛上次进程遗留的瞬态状态。
+    # 进程重启后工作线程已退出，须同步持久化的任务状态
     if not app.testing:
         service._recover_interrupted_trainings()
         service._recover_interrupted_optimizations()
@@ -44,7 +43,6 @@ def create_app(config: dict | None = None) -> Flask:
 
 def main() -> None:
     app = create_app()
-    # 地址和端口通过环境变量覆盖 便于同一代码适配本机和服务器环境
     app.run(
         host=os.environ.get("MOBO_API_HOST", "0.0.0.0"),
         port=int(os.environ.get("MOBO_API_PORT", "5050")),

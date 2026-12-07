@@ -28,7 +28,7 @@ python tools/check_docs.py --update-snapshot
 先安装开发依赖，再运行完整本地检查：
 
 ```bash
-python -m pip install -r requirements/dev.txt
+python -m pip install -r requirements/dev.txt -r requirements/gui.txt
 python tools/run_quality_checks.py
 ```
 
@@ -36,6 +36,9 @@ python tools/run_quality_checks.py
 与桌面端 `work_platform/mobo_ui` 均纳入覆盖率、静态检查、复杂度和死代码统计。检查结果输出
 `quality-check-summary.json`、`quality-check-summary.md` 以及每项检查日志。增加
 `--with-security` 可联网执行 pip-audit，发现漏洞时脚本返回非零状态。
+
+CI 通过同一入口在无显示器模式运行桌面测试。测试进程和其子进程在报告目录下共用本次运行的临时目录，退出后清理。
+只检查架构依赖时可运行 `python -m pytest tests/unit/test_architecture.py --no-cov`。
 
 已有 `quality-reports/coverage.json` 时可跳过测试：
 

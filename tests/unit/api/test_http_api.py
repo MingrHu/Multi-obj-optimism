@@ -1033,6 +1033,33 @@ def _optimization_target_models(doe_id):
     return {"y1": model_id, "y2": model_id, "limit": model_id}
 
 
+def test_objective_library_submission_and_history(monkeypatch, tmp_path):
+    from mobo.api import service
+
+    client = _client(monkeypatch, tmp_path)
+    catalog = client.get("/api/v1/hust/doe/optimize/templates").json["data"]
+    assert set(catalog["rules"]) == {"min", "max", "target", "interval"}
+    assert len(catalog["templates"]) == 4
+    _prepare_optimization_doe("plan")
+    monkeypatch.setattr(service.registry, "start", lambda *args: None)
+    plan = {"template_id": "tc4-ring-multi-task-1", "terms": [
+        {"name": "y1", "target": "average_grain_size", "rule": "target", "value": 25, "weight": 1},
+        {"name": "limit", "target": "die_load_y", "rule": "constraint", "upper": 30},
+    ]}
+    payload = {"id": "plan", "mode": "single", "objective_plan": plan,
+               "target_model_ids": _optimization_target_models("plan"),
+               "decision_variables": [{"name": "x1", "lower": 0, "upper": 1}],
+               "algorithm": {"name": "nsga2"}}
+    url = "/api/v1/hust/doe/optimize/start"
+    assert client.post(url, json={**payload, "objectives": []}).status_code == 400
+    assert client.post(url, json=payload).status_code == 202
+    history = client.get("/api/v1/hust/doe/optimize/getById?id=plan").json["data"]["history"]
+    req = history[-1]["request"]
+    assert req["objective_plan"] == plan
+    assert req["objective_config"][0]["function"] == {"rule": "target", "value": 25}
+    assert req["constraints"] == [{"target_obj": "limit", "constraint_kind": "upper", "limit_value": 30}]
+
+
 def test_optimization_accepts_multi_and_weighted_single(monkeypatch, tmp_path):
     from mobo.api import service
 

@@ -161,6 +161,8 @@ def test_real_7075_template_has_grain_and_generates_parameterized_key(tmp_path):
 @pytest.mark.integration
 def test_real_gh4169_template_has_grain_and_generates_parameterized_key(tmp_path):
     task = GH4169_RING_SINGLE_TASK_1
+    if not Path(task.template_key).is_file():
+        pytest.skip("GH4169 真实模板未部署")
     task.validate()
     template = Path(task.template_key)
     text = template.read_text(encoding="utf-8")

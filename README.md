@@ -344,15 +344,15 @@ data/
 ## 测试
 
 ```bash
-ruff check src tests scripts tools  # 静态检查（语法、未定义名称、可疑默认参数等）
+ruff check src work_platform tests scripts tools  # 后端、桌面端与工具的静态检查
 pytest -m "not slow"          # 默认跳过耗时（DNN 训练等）用例
-pytest                        # 全部用例
+pytest -m "slow or not slow"  # 包含耗时用例
 pytest --cov=mobo             # 覆盖率
 python tools/check_docs.py    # 文档知识库、路由、CLI、包结构和链接一致性
 python tools/run_quality_checks.py  # 执行全部本地质量检查并生成汇总报告
 python tools/quality_score.py --run-tests  # 测试后生成本地工程质量评分
-xenon --max-absolute D --max-modules C --max-average B src/mobo
-vulture src/mobo --min-confidence 100
+xenon --max-absolute D --max-modules C --max-average B src/mobo work_platform/mobo_ui
+vulture src/mobo work_platform/mobo_ui --min-confidence 100
 pip-audit -r requirements/runtime.txt -r requirements/server.txt --no-deps --disable-pip
 ```
 
@@ -381,7 +381,7 @@ pip-audit -r requirements/runtime.txt -r requirements/server.txt --no-deps --dis
 
 GitHub Actions 自动执行以下检查：
 
-- `quality.yml`：测试、覆盖率、Xenon 复杂度门禁和本地质量评分；
+- `quality.yml`：安装桌面依赖，使用与本地相同的质量检查入口，发布逐项日志与汇总；
 - `security.yml`：Semgrep CE 源码扫描和 pip-audit 依赖漏洞扫描；
 - `scorecard.yml`：OpenSSF Scorecard 仓库供应链安全评分；
 - `docs-consistency.yml`：文档与公共接口一致性。

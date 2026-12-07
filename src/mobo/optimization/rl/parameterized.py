@@ -12,8 +12,9 @@ import joblib
 import numpy as np
 from gymnasium import spaces
 
-from mobo.optimization.ga.run import _load_model, _load_scalers
+from mobo.surrogate.artifacts import _load_model, _load_scalers
 from mobo.optimization.convergence import rl_callback
+from mobo.optimization.objective_library import deviation
 
 
 class SurrogatePPOEnv(gym.Env):
@@ -21,6 +22,7 @@ class SurrogatePPOEnv(gym.Env):
         super().__init__()
         self.request = request
         self.objectives = request["objective_config"]
+        self.functions = {item["name"]: item["function"] for item in self.objectives if item.get("function")}
         self.constraints = request["constraints"]
         self.indices = request["decision_var_indices"]
         bounds = request["decision_bounds"]
@@ -79,7 +81,10 @@ class SurrogatePPOEnv(gym.Env):
                 f"scaler_y_{y_index}", target_scalers.get("scaler_y_0")
             )
             raw[name] = float(scaler_y.inverse_transform([[scaled_y]])[0, 0])
-            normalized[name] = scaled_y
+            normalized[name] = (
+                deviation(raw[name], self.functions[name]) / scaler_y.scale_[0]
+                if name in self.functions else scaled_y
+            )
         return raw, normalized
 
     def _reward(self, raw: dict[str, float], normalized: dict[str, float]) -> tuple[float, bool]:

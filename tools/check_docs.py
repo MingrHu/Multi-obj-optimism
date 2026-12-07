@@ -196,20 +196,18 @@ def _check_snapshot(surface: dict[str, Any], snapshot: Path) -> list[str]:
         return ["缺少 tools/docs_surface.json；运行 --update-snapshot 创建"]
     recorded = json.loads(snapshot.read_text(encoding="utf-8"))
     if recorded != surface:
-        return [
-            "代码公共表面与 tools/docs_surface.json 不一致；更新文档并人工确认后运行 "
-            "python tools/check_docs.py --update-snapshot"
-        ]
+        changed = sorted(key for key in recorded.keys() | surface.keys() if recorded.get(key) != surface.get(key))
+        return [f"公共表面发生变化（{', '.join(changed)}），请核对对应文档后运行 "
+                "python tools/check_docs.py --update-snapshot"]
     return []
 
 
 def check_repository(root: Path = ROOT, *, check_snapshot: bool = True) -> list[str]:
     surface = build_surface(root)
-    errors = [
-        *_check_required_docs(root),
-        *_check_links(root),
-        *_check_document_coverage(root, surface),
-    ]
+    missing = _check_required_docs(root)
+    if missing:
+        return missing
+    errors = [*_check_links(root), *_check_document_coverage(root, surface)]
     if check_snapshot:
         errors.extend(_check_snapshot(surface, root / "tools" / "docs_surface.json"))
     return errors

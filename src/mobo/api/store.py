@@ -58,7 +58,6 @@ def _write(state: dict[str, Any]) -> None:
 
 
 def create(payload: dict[str, Any]) -> dict[str, Any]:
-    # 调用方未指定标识时生成短 UUID 保证目录名稳定且足够唯一
     doe_id = validate_id(payload.get("id") or f"doe_{uuid.uuid4().hex[:16]}")
     raw_name = payload.get("name", doe_id)
     if not isinstance(raw_name, str) or not raw_name.strip():
@@ -91,7 +90,6 @@ def create(payload: dict[str, Any]) -> dict[str, Any]:
             },
         }
         _write(state)
-        # 创建固定子目录使同一 DOE 的样本 模型和优化结果互不混放
         for name in ("samples", "dataset", "training", "optimization"):
             (task_dir(doe_id) / name).mkdir(exist_ok=True)
         (task_dir(doe_id) / "training" / "runs").mkdir(exist_ok=True)
@@ -184,7 +182,7 @@ def delete(doe_id: str) -> None:
 def reset_training(doe_id: str) -> None:
     with _LOCK:
         state = load(doe_id)
-        # 删除所有训练轮次及其兼容任务记录，采样文件及优化记录保持不变。
+        # 训练目录也包含绑定到这些轮次的优化产物
         training = state.get("training", {})
         models = list(training.get("models", []))
         for run in training.get("history", []):

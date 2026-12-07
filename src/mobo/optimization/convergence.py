@@ -138,6 +138,9 @@ class HypervolumeCurve:
         ]
         signs = np.array([1 if item.minimize else -1 for item in objectives])
         self.offset = signs * np.array([float(scaler.mean_[0]) for scaler in scalers])
+        for index, item in enumerate(objectives):
+            if getattr(item, "function", None):
+                self.offset[index] = 0.0
         self.scale = np.array([float(scaler.scale_[0]) for scaler in scalers])
         normalized = self.normalize(first_values)
         finite = normalized[np.isfinite(normalized).all(axis=1)]

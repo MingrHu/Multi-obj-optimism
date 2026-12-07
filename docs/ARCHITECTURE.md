@@ -41,6 +41,9 @@ DOE 聚合服务。路由层位于 `api.handler`，实际处理层位于 `api.se
 [`DOE_HTTP_API.md`](api/DOE_HTTP_API.md)。
 
 - **common**：最底层基础设施，被其余所有子包依赖。
+- [依赖方向测试](../tests/unit/test_architecture.py) 检查静态导入：后端独立于 Qt 与桌面包，
+  `common` 独立于业务子包，优化模块独立于 HTTP 和本机仿真编排。桌面端通过 HTTP 客户端访问 DOE 服务。
+  桌面共用的可编辑表格与虚拟结果表位于 [tables.py](../work_platform/mobo_ui/tables.py)。
 - **surrogate / optimization / extraction / automation**：业务子包。
   - `automation.config.DeformConfig` 复用 `extraction.deform_targets` 的提取函数。
   - HTTP 聚合流程中的 `optimization` 从同一 DOE 指定训练轮次加载模型；不同 DOE 和不同轮次不共享模型目录。
@@ -55,7 +58,9 @@ DOE 聚合服务。路由层位于 `api.handler`，实际处理层位于 `api.se
 | `common` | `logging.py` | `GlobalLogger` 单例；显式 stdout 重定向 |
 | `common` | `task_store.py` | 任务状态持久化（默认 `data/tasks/<id>/state.json`，支持命名状态文件），三流程共用；`history` 完整记录阶段转移（只追加不覆盖），`resolve_req` 三路解析续跑参数（记录 > 传入 > 报错） |
 | `surrogate` | `common.py` | 数据加载/划分/标准化、指标、`save_model`、`Time`、DNN 构建 |
+| `surrogate` | `artifacts.py` | 训练时将各输出的模型和标准化器复制到指定快照目录，HTTP 推理、NSGA-II 与 PPO 按输出读取。优先读取 joblib 模型，读取 Keras 模型时才导入 Keras。旧模型包可按调用方指定的目标回退到同目录的标准化器。 |
 | `surrogate` | `hyperparameters.py` | 五类模型的参数元数据、默认值合并、类型/范围及关联约束校验 |
+| `surrogate` | `families.py` | 维护 DOE 协议编号、模型族名与历史训练入口下标的对应关系，供 HTTP、训练与默认交叉验证模型列表共用。 |
 | `surrogate` | `dnn/polynomial/svr/random_forest/kriging.py` | 五种代理模型训练入口 |
 | `surrogate` | `dnn_process.py` | DNN 输出目标独立子进程调度；单进程单计算线程，取消或失败时终止并回收子进程 |
 | `surrogate` | `interface.py` | `Doe_surrogateModel` 统一训练接口 |
@@ -63,9 +68,11 @@ DOE 聚合服务。路由层位于 `api.handler`，实际处理层位于 `api.se
 | `surrogate` | `service.py` | `train_surrogate`/`query_model_status`：`model_id` 主键，req/resp 落盘 |
 | `api` | `app.py` / `handler.py` / `service.py` / `readiness.py` | Flask 应用、运行依赖预加载、HTTP 路由、按字段取数及 DOE 聚合处理层 |
 | `api` | `store.py` / `runtime.py` | DOE 独立目录持久化与后台任务中止控制；服务启动时将失去运行线程的优化瞬态记录收敛为已停止 |
+| `api` | `optimization_validation.py` | 优化请求的模型、目标、约束、设计变量与算法参数校验。服务层负责选择训练轮次及启动任务。 |
 | `optimization/ga` | `problem.py` | `SurrogateOptimizationProblem`（pymoo 批量问题；整代代理模型预测并缓存重复候选解）|
 | `optimization/ga` | `operators.py` | `AdaptiveSBX` 自适应交叉、Pareto 结果读写 |
 | `optimization/ga` | `run.py` | `NSGA2_run` 运行入口 |
+| `optimization` | `objective_library.py` | 独立维护目标函数、模板字段和方案校验。增加任务时在 `TEMPLATES` 中登记唯一标识、名称和字段映射，可复用已有规则。HTTP 和桌面端从同一目录获取模板，NSGA-II 与 PPO 共用偏差计算。 |
 | `optimization/rl` | `env.py` | `ForgingEnv`（Gymnasium 环境）|
 | `optimization/rl` | `run.py` | `train_and_optimize`（PPO）|
 | `optimization` | `service.py` | `run_optimization`/`query_optimization_status`：`opt_` 主键，参数化 NSGA-II 与结果落盘 |
@@ -108,7 +115,7 @@ DOE 聚合服务。路由层位于 `api.handler`，实际处理层位于 `api.se
                                             │
            (用户逐输出选择候选模型并保留各自 X/Y 标准化器)
                                             │
-                    (optimization: GA / RL 加载组合模型做多目标寻优)
+                    (optimization: GA / RL 加载该轮次按输出选定的模型与标准化器)
                                             ▼
                           Pareto 前沿 / RL 解集（data/*.txt, *.png）
 ```

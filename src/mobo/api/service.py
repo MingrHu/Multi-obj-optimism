@@ -15,14 +15,19 @@ from typing import Any
 from mobo.common.logging import logger
 from mobo.common.task_store import task_workspace
 from mobo.optimization.convergence import empty_curve, read_curve, record_convergence
+from mobo.optimization.objective_library import compile_plan, objective_catalog
+from mobo.surrogate.families import MODEL_FAMILIES, MODEL_INDICES
 from mobo.surrogate.hyperparameters import normalize_model_params, parameter_catalog
 
 from . import store
 from .errors import ApiError, ConflictError, NotFoundError
+from .optimization_validation import (
+    _normalize_decision_variables, _normalize_optimization_constraints,
+    _normalize_optimization_objectives, _normalize_optimizer, _normalize_target_model_selection,
+    _validate_optimizer_config as _validate_optimizer_config,
+)
 from .runtime import registry
 
-MODEL_FAMILIES = {0: "PRG", 1: "SVR", 2: "RF", 3: "KM", 4: "DNN"}
-MODEL_INDICES = {name: index for index, name in MODEL_FAMILIES.items()}
 _TRANSIENT_OPTIMIZATION_STATUSES = {"queued", "running", "stopping"}
 _TRANSIENT_TRAINING_STATUSES = {"queued", "running", "stopping"}
 
@@ -30,6 +35,10 @@ _TRANSIENT_TRAINING_STATUSES = {"queued", "running", "stopping"}
 def get_training_hyperparameters() -> dict[str, Any]:
     """Return model parameter metadata for clients that build dynamic forms."""
     return {"models": parameter_catalog()}
+
+
+def get_objective_library() -> dict[str, Any]:
+    return objective_catalog()
 
 
 def _recover_interrupted_optimizations() -> list[str]:
@@ -111,7 +120,6 @@ def _recover_interrupted_trainings() -> list[str]:
     ]
 
 
-# 所有需要 DOE 标识的 POST 请求先经过同一入口校验
 def _require_id(payload: dict[str, Any]) -> str:
     try:
         return store.validate_id(payload.get("id"))
@@ -154,7 +162,6 @@ def delete_doe(payload: dict[str, Any]) -> str:
 
 
 def generate_sample(payload: dict[str, Any]) -> dict[str, Any]:
-    # 算法模块延迟导入 使列表查询等轻量接口无需加载数值计算依赖
     from mobo.automation.sampling import generate_samples
 
     doe_id = _require_id(payload)
@@ -167,7 +174,6 @@ def generate_sample(payload: dict[str, Any]) -> dict[str, Any]:
     n_samples, levels = _normalize_sampling_config(method, ranges, n_samples, levels)
     if method == "lhs" and not isinstance(include_boundaries, bool):
         raise ApiError("include_boundaries 必须是布尔值")
-    # 样本强制写入当前 DOE 的 samples 子目录 避免污染共享数据目录
     output = generate_samples(
         doe_id, method, ranges, str(store.task_dir(doe_id) / "samples"),
         n_samples, levels, include_boundaries,
@@ -229,7 +235,6 @@ def generate_training_dataset(payload: dict[str, Any]) -> dict[str, Any]:
     rng = np.random.default_rng(seed)
     lower = np.array([ranges[name][0] for name in input_names], dtype=float)
     upper = np.array([ranges[name][1] for name in input_names], dtype=float)
-    # 先在单位区间生成可复现样本 再映射到每个工艺参数的真实范围
     normalized = rng.uniform(0.0, 1.0, size=(n_samples, len(input_names)))
     inputs = lower + normalized * (upper - lower)
     targets = _build_demo_targets(normalized, len(target_names), noise_ratio, rng) # type: ignore
@@ -427,7 +432,6 @@ def start_training(payload: dict[str, Any]) -> dict[str, Any]:
         current_run_id=run_id, history=history,
     )
     _update_training_run(doe_id, run_id)
-    # HTTP 请求立即返回 后台线程负责训练 评价和持续更新进度
     registry.start(
         doe_id, "training",
         lambda cancel: _run_training(doe_id, request, cancel, run_id),
@@ -679,7 +683,7 @@ def _optimization_run_dir(
             _training_run_dir(doe_id, training_run_id)
             / "optimizations" / optimization_run_id
         )
-    # 兼容升级前没有绑定训练轮次的优化记录。
+    # 无训练轮次标识的历史记录使用 DOE 级优化目录
     return store.task_dir(doe_id) / "optimization" / "runs" / optimization_run_id
 
 
@@ -774,7 +778,6 @@ def _run_training(
             request=request, dataset=request.get("dataset"),
         )
     try:
-        # 先生成可推理的模型快照 再执行交叉验证并写入综合评分
         records = _train_models(doe_id, request, cancel, run_id)
         if cancel.is_set():
             _mark_cancelled(doe_id, "training", run_id)
@@ -828,7 +831,6 @@ def _run_training(
 
 
 def _train_models(doe_id, request, cancel, run_id) -> list[dict[str, Any]]:
-    # 复用已有代理模型服务 保持底层模型训练逻辑和历史产物格式不变
     from mobo.surrogate.service import train_surrogate
     from mobo.surrogate.dnn_process import training_control
 
@@ -921,7 +923,7 @@ def _snapshot_model(
 ) -> dict[str, Any]:
     data = response["data"]
     destination = _training_run_dir(doe_id, run_id) / "models" / response["model_id"]
-    # API 训练直接写入轮次目录；保留复制分支供独立服务调用结果接入。
+    # 独立训练服务可能返回轮次目录之外的模型文件
     if Path(data["model_dir"]).resolve() != destination.resolve():
         shutil.copytree(data["model_dir"], destination, dirs_exist_ok=True)
     return {
@@ -1106,9 +1108,8 @@ def _mark_cancelled(
 
 def start_inference(payload: dict[str, Any]) -> dict[str, Any]:
     started_at = perf_counter()
-    # 推理相关依赖按请求加载 避免服务启动时加载全部模型框架
     import numpy as np
-    from mobo.optimization.ga.run import _load_model, _load_scalers
+    from mobo.surrogate.artifacts import _load_model, _load_scalers
 
     doe_id = _require_id(payload)
     state = store.load(doe_id)
@@ -1315,7 +1316,6 @@ def _select_model(
         composite = [item for item in models if item.get("is_composite")]
         if composite:
             return composite[-1]
-    # 未指定模型时选择平均评分最高者 未评价模型使用最低优先级
     return max(models, key=lambda item: item.get("score") if item.get("score") is not None else -1e99)
 
 
@@ -1324,7 +1324,6 @@ def start_optimization(payload: dict[str, Any]) -> dict[str, Any]:
     state = store.load(doe_id)
     if registry.running(doe_id, "optimization"):
         raise ConflictError("optimization 已在运行")
-    # 归一化算法别名并绑定同一训练轮次的逐输出模型
     request = _normalize_optimization(payload, state)
     run_id = f"run_{uuid.uuid4().hex[:12]}"
     response = {
@@ -1402,18 +1401,30 @@ def _normalize_optimization(payload, state) -> dict[str, Any]:
     target_model_ids, target_model_dirs = _normalize_target_model_selection(
         payload.get("target_model_ids"), training, output_names,
     )
-    objective_names, objective_config = _normalize_optimization_objectives(
-        payload.get("objectives"), output_names, mode
-    )
+    objectives = payload.get("objectives")
+    limits = payload.get("constraints", [])
+    if "objective_plan" in payload:
+        if "objectives" in payload or "constraints" in payload:
+            raise ApiError("objective_plan 已包含目标和约束，请仅提交一种配置")
+        try:
+            objectives, limits = compile_plan(payload["objective_plan"], output_names)
+        except ValueError as exc:
+            raise ApiError(str(exc)) from exc
+    objective_names, objective_config = _normalize_optimization_objectives(objectives, output_names, mode)
+    if "objective_plan" in payload:
+        for config_item, term in zip(objective_config, objectives, strict=True):
+            if "function" in term:
+                config_item["function"] = term["function"]
     normalization = payload.get("objective_normalization", "standard")
     if mode != "multi" and normalization != "standard":
         raise ApiError("single和reinforcement_learning模式仅支持standard目标标准化")
-    constraints = _normalize_optimization_constraints(payload.get("constraints", []), output_names)
+    constraints = _normalize_optimization_constraints(limits, output_names)
     decision_names, decision_indices, bounds = _normalize_decision_variables(
         payload.get("decision_variables"), input_names
     )
     optimizer, config = _normalize_optimizer(payload.get("algorithm"), mode)
     return {
+        **({"objective_plan": payload["objective_plan"]} if "objective_plan" in payload else {}),
         "target_model_ids": target_model_ids,
         "target_model_dirs": target_model_dirs,
         "training_run_id": selected_training_run_id,
@@ -1428,180 +1439,9 @@ def _normalize_optimization(payload, state) -> dict[str, Any]:
     }
 
 
-def _normalize_target_model_selection(value, training, output_names):
-    if not isinstance(value, dict) or not value:
-        raise ApiError("target_model_ids 必须是逐输出模型映射")
-    if set(value) != set(output_names):
-        missing = [name for name in output_names if name not in value]
-        extra = [name for name in value if name not in output_names]
-        details = []
-        if missing:
-            details.append("缺少：" + "、".join(missing))
-        if extra:
-            details.append("未知：" + "、".join(extra))
-        raise ApiError("target_model_ids 必须覆盖全部输出（" + "；".join(details) + "）")
-    models_by_id = {
-        str(item.get("model_id")): item
-        for item in training.get("models") or []
-        if item.get("model_id") and not item.get("is_composite")
-    }
-    selected_ids, selected_dirs = {}, {}
-    for target in output_names:
-        model_id = value[target]
-        if not isinstance(model_id, str) or not model_id.strip():
-            raise ApiError(f"target_model_ids.{target} 必须是非空字符串")
-        model = models_by_id.get(model_id)
-        if model is None:
-            raise ApiError(f"输出 {target} 所选模型不属于当前训练轮次")
-        if target not in (model.get("target_names") or []):
-            raise ApiError(f"所选模型不包含输出字段：{target}")
-        model_dir = model.get("model_dir")
-        if not isinstance(model_dir, str) or not model_dir:
-            raise ConflictError(f"输出 {target} 所选模型缺少模型目录")
-        selected_ids[target] = model_id
-        selected_dirs[target] = model_dir
-    return selected_ids, selected_dirs
-
-
-def _normalize_optimization_objectives(value, output_names, mode):
-    if not isinstance(value, list) or not value:
-        raise ApiError("objectives 必须是非空目标配置数组")
-    names, config = [], []
-    weighted = mode in {"single", "reinforcement_learning"}
-    for item in value:
-        if not isinstance(item, dict) or item.get("name") not in output_names:
-            raise ApiError("objectives.name 必须是代理模型的输出字段")
-        direction = item.get("direction")
-        if direction not in {"min", "max"}:
-            raise ApiError("objectives.direction 仅支持 min 或 max")
-        weight = item.get("weight")
-        if weighted and (
-            isinstance(weight, bool) or not isinstance(weight, (int, float)) or weight < 0
-        ):
-            raise ApiError("single和reinforcement_learning模式必须提供非负weight")
-        names.append(item["name"])
-        config.append({"name": item["name"], "minimize": direction == "min", "weight": weight})
-    if len(names) != len(set(names)):
-        raise ApiError("objectives 不能包含重复目标")
-    if weighted and abs(sum(item["weight"] for item in config) - 1.0) > 1e-8:
-        raise ApiError("objectives.weight 总和必须为1")
-    return names, config
-
-
-def _normalize_optimization_constraints(value, output_names):
-    if not isinstance(value, list):
-        raise ApiError("constraints 必须是约束配置数组")
-    result = []
-    for item in value:
-        if not isinstance(item, dict) or item.get("name") not in output_names:
-            raise ApiError("constraints.name 必须是代理模型的输出字段")
-        if "lower" not in item and "upper" not in item:
-            raise ApiError("constraints 必须至少提供 lower 或 upper")
-        for key, kind in (("lower", "lower"), ("upper", "upper")):
-            if key in item:
-                limit = item[key]
-                if isinstance(limit, bool) or not isinstance(limit, (int, float)):
-                    raise ApiError(f"constraints.{key} 必须是数值")
-                result.append({
-                    "target_obj": item["name"], "constraint_kind": kind,
-                    "limit_value": float(limit),
-                })
-        if "lower" in item and "upper" in item and item["lower"] > item["upper"]:
-            raise ApiError("constraints 必须满足 lower <= upper")
-    return result
-
-
-def _normalize_decision_variables(value, input_names):
-    if not isinstance(value, list) or not value:
-        raise ApiError("decision_variables 必须是非空变量配置数组")
-    names, indices, bounds = [], [], []
-    for item in value:
-        if not isinstance(item, dict) or item.get("name") not in input_names:
-            raise ApiError("decision_variables.name 必须是代理模型的输入字段")
-        lower, upper = item.get("lower"), item.get("upper")
-        if any(isinstance(number, bool) or not isinstance(number, (int, float)) for number in (lower, upper)):
-            raise ApiError("decision_variables.lower和upper必须是数值")
-        if lower >= upper:
-            raise ApiError("decision_variables 必须满足 lower < upper")
-        names.append(item["name"])
-        indices.append(input_names.index(item["name"]))
-        bounds.append({"lower": float(lower), "upper": float(upper)})
-    if len(names) != len(set(names)):
-        raise ApiError("decision_variables 不能包含重复变量")
-    return names, indices, bounds
-
-
-def _normalize_optimizer(value, mode):
-    if not isinstance(value, dict):
-        raise ApiError("algorithm 必须是包含name和params的JSON对象")
-    name, params = value.get("name"), value.get("params", {})
-    expected = "ppo" if mode == "reinforcement_learning" else "nsga2"
-    if name != expected:
-        raise ApiError(f"{mode}模式当前仅支持{expected}")
-    if not isinstance(params, dict):
-        raise ApiError("algorithm.params 必须是JSON对象")
-    defaults = (
-        {"total_timesteps": 20000, "episode_steps": 100, "learning_rate": 0.001,
-         "constraint_penalty": 5.0, "evaluation_episodes": 10, "seed": 42,
-         "early_stop_enabled": True, "early_stop_threshold": 0.05,
-         "early_stop_window": 10, "early_stop_min_points": 20}
-        if name == "ppo" else
-        {"pop_size": 100, "n_offsprings": 100, "eliminate_duplicates": True,
-         "n_gen": 200, "seed": 42, "early_stop_enabled": True,
-         "early_stop_threshold": 0.05, "early_stop_window": 10,
-         "early_stop_min_points": 20}
-    )
-    defaults.update(params)
-    _validate_optimizer_config(name, defaults)
-    return ("rl" if name == "ppo" else "nsga2"), defaults
-
-
-def _validate_optimizer_config(name, config):
-    integer_fields = (
-        ("total_timesteps", "episode_steps", "evaluation_episodes", "seed",
-         "early_stop_window", "early_stop_min_points")
-        if name == "ppo" else
-        ("pop_size", "n_offsprings", "n_gen", "seed",
-         "early_stop_window", "early_stop_min_points")
-    )
-    for field in integer_fields:
-        value = config.get(field)
-        if not isinstance(value, int) or isinstance(value, bool) or value < (0 if field == "seed" else 1):
-            raise ApiError(f"algorithm.params.{field} 必须是有效整数")
-    if name == "ppo":
-        for field in ("learning_rate", "constraint_penalty"):
-            value = config.get(field)
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
-                raise ApiError(f"algorithm.params.{field} 必须是正数")
-        step_ratio = config.get("action_step_ratio", 0.05)
-        if isinstance(step_ratio, bool) or not isinstance(step_ratio, (int, float)) or not 0 < step_ratio <= 1:
-            raise ApiError("algorithm.params.action_step_ratio 必须是0到1之间的数值")
-        max_solutions = config.get("max_solutions", 100)
-        if not isinstance(max_solutions, int) or isinstance(max_solutions, bool) or max_solutions < 1:
-            raise ApiError("algorithm.params.max_solutions 必须是正整数")
-        config.setdefault("action_step_ratio", 0.05)
-        config.setdefault("max_solutions", 100)
-    elif not isinstance(config.get("eliminate_duplicates"), bool):
-        raise ApiError("algorithm.params.eliminate_duplicates 必须是布尔值")
-    if not isinstance(config.get("early_stop_enabled"), bool):
-        raise ApiError("algorithm.params.early_stop_enabled 必须是布尔值")
-    threshold = config.get("early_stop_threshold")
-    if (
-        isinstance(threshold, bool)
-        or not isinstance(threshold, (int, float))
-        or not 0 < threshold < 1
-    ):
-        raise ApiError("algorithm.params.early_stop_threshold 必须是0到1之间的数值")
-    if config["early_stop_min_points"] < config["early_stop_window"]:
-        raise ApiError(
-            "algorithm.params.early_stop_min_points 必须大于等于 early_stop_window"
-        )
-
-
 def _run_optimization(
     doe_id: str, request: dict[str, Any], cancel: threading.Event, run_id: str
 ) -> None:
-    # 复用现有优化服务并通过独立优化标识保留底层状态记录
     from mobo.optimization.service import run_optimization
 
     try:
@@ -1669,7 +1509,6 @@ def _collect_optimization_result(
     resources = dict(data.get("file_resource") or {})
     output_dir = _optimization_run_dir(doe_id, training_run_id, run_id)
     output_dir.mkdir(parents=True, exist_ok=True)
-    # 将算法输出文件复制到 DOE 专属目录 返回路径不再依赖共享输出位置
     for key, source in list(resources.items()):
         path = Path(source)
         if path.is_file():

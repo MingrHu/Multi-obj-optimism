@@ -87,6 +87,18 @@ def test_parameterized_rl_uses_target_specific_scalers(tmp_path):
     np.testing.assert_allclose(raw["limit"], 3.0)
 
 
+def test_ppo_target_distance_in_reward_and_raw_output(tmp_path):
+    request = _request()
+    request["objective_config"][0]["function"] = {"rule": "target", "value": 2}
+    env = SurrogatePPOEnv(request, str(_artifacts(tmp_path)))
+    for x in (0, 1):
+        raw, scores = env._predict(np.array([x]))
+        reward, feasible = env._reward(raw, scores)
+        np.testing.assert_allclose(raw["y1"], 2 * x, atol=1e-10)
+        np.testing.assert_allclose(reward, -abs(2 * x - 2) / np.std([0, 2, 4, 6]), atol=1e-10)
+        assert feasible
+
+
 def test_parameterized_rl_writes_headerless_tsv(monkeypatch, tmp_path):
     import stable_baselines3
 

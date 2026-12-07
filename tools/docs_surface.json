@@ -18,6 +18,10 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/hust/doe/optimize/templates"
+    },
+    {
+      "method": "GET",
       "path": "/api/v1/hust/doe/train/hyperparameters"
     },
     {
@@ -97,6 +101,7 @@
     "api/demo.py",
     "api/errors.py",
     "api/handler.py",
+    "api/optimization_validation.py",
     "api/readiness.py",
     "api/runtime.py",
     "api/service.py",
@@ -141,6 +146,7 @@
     "optimization/ga/parameterized.py",
     "optimization/ga/problem.py",
     "optimization/ga/run.py",
+    "optimization/objective_library.py",
     "optimization/rl/__init__.py",
     "optimization/rl/env.py",
     "optimization/rl/parameterized.py",
@@ -151,10 +157,12 @@
     "replacement/deform_parameters.py",
     "replacement/registry.py",
     "surrogate/__init__.py",
+    "surrogate/artifacts.py",
     "surrogate/common.py",
     "surrogate/dnn.py",
     "surrogate/dnn_process.py",
     "surrogate/evaluate.py",
+    "surrogate/families.py",
     "surrogate/hyperparameters.py",
     "surrogate/interface.py",
     "surrogate/kriging.py",
@@ -187,6 +195,8 @@
     "work_platform/mobo_ui/__init__.py",
     "work_platform/mobo_ui/app.py",
     "work_platform/mobo_ui/core.py",
+    "work_platform/mobo_ui/objective_dialog.py",
+    "work_platform/mobo_ui/tables.py",
     "work_platform/mobo_ui/task_editor.py",
     "work_platform/mobo_ui/theme.py",
     "work_platform/mobo_ui/ui_helpers.py"

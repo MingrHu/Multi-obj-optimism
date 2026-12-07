@@ -55,6 +55,21 @@ def test_train_prg_maps_index_and_params():
     assert resp["data"]["model_save_paths"]["grain"].endswith("grain_model.pkl")
 
 
+@pytest.mark.parametrize(("protocol_index", "family", "runner"), [
+    (0, "PRG", "prg_fun"), (1, "SVR", "svr_fun"), (2, "RF", "rf_run"),
+    (3, "KM", "kriging_fun"), (4, "DNN", "dnn_run"),
+])
+def test_protocol_model_resolves_to_training_function(protocol_index, family, runner):
+    from mobo.surrogate.interface import Doe_surrogateModel
+
+    result = service.train_surrogate(
+        "d.txt", ["x", "out"], 1, model_index=protocol_index, model_id="family_test"
+    )
+    assert result["data"]["model_family"] == family
+    [(which_model, _)] = _FakeDoe.calls
+    assert Doe_surrogateModel("d.txt", ["x", "out"], 1).model[which_model].__name__ == runner
+
+
 def test_train_dnn_uses_keras_ext_and_param_order():
     resp = service.train_surrogate(
         "d.txt", ["1", "res"], 1,

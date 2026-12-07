@@ -21,9 +21,7 @@ from PySide6.QtCharts import (
     QValueAxis,
 )
 from PySide6.QtCore import (
-    QAbstractTableModel,
     QEvent,
-    QModelIndex,
     QObject,
     QRunnable,
     Qt,
@@ -64,7 +62,6 @@ from PySide6.QtWidgets import (
     QStatusBar,
     QTableWidget,
     QTableWidgetItem,
-    QTableView,
     QTabWidget,
     QToolButton,
     QToolTip,
@@ -86,7 +83,9 @@ from .core import (
     stage_text,
     status_view,
 )
+from .tables import DataTable, ResultTableModel as ResultTableModel, VirtualDataTable
 from .task_editor import TaskDefinitionEditor
+from .objective_dialog import ObjectivePlanDialog
 from .theme import (
     DisplayMode,
     apply_application_theme,
@@ -189,9 +188,7 @@ class AsyncMixin:
         failed: Callable[[str], None] | None = None,
     ) -> None:
         worker = Worker(fn)
-        # A queued Qt signal is discarded if its sender is destroyed before the
-        # GUI thread handles it. Keep each runnable alive until its terminal
-        # callback has actually executed.
+        # Keep the runnable alive until the GUI thread receives its terminal callback
         worker.setAutoDelete(False)
         active_workers = getattr(self, "_active_workers", None)
         if active_workers is None:
@@ -253,126 +250,6 @@ class PathPicker(QWidget):
 
     def setText(self, value: str) -> None:
         self.edit.setText(value)
-
-
-class DataTable(QTableWidget):
-    def __init__(self):
-        super().__init__()
-        self._wide_columns = False
-        self.setAlternatingRowColors(True)
-        self.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked)
-        self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.verticalHeader().setVisible(False)
-        self.setMinimumHeight(190)
-
-    def enable_wide_columns(self) -> None:
-        """Keep wide data readable with draggable columns and horizontal scrolling."""
-        self._wide_columns = True
-        header = self.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        header.setMinimumSectionSize(70)
-        header.setDefaultSectionSize(120)
-        self.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
-        self._resize_wide_columns()
-
-    def _resize_wide_columns(self) -> None:
-        if not self._wide_columns or not self.columnCount():
-            return
-        self.resizeColumnsToContents()
-        for column in range(self.columnCount()):
-            self.setColumnWidth(column, min(240, max(90, self.columnWidth(column))))
-
-    def set_data(self, headers: list[str], rows: list[list[Any]]) -> None:
-        self.clear()
-        self.setColumnCount(len(headers))
-        self.setHorizontalHeaderLabels(headers)
-        self.setRowCount(len(rows))
-        for row_index, row in enumerate(rows):
-            for column_index, value in enumerate(row[: len(headers)]):
-                item = QTableWidgetItem(str(value))
-                if isinstance(value, (int, float)):
-                    item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                self.setItem(row_index, column_index, item)
-        self._resize_wide_columns()
-
-    def rows(self) -> list[list[str]]:
-        return [
-            [self.item(r, c).text() if self.item(r, c) else "" for c in range(self.columnCount())]
-            for r in range(self.rowCount())
-        ]
-
-
-class ResultTableModel(QAbstractTableModel):
-    """Expose result rows lazily so large datasets do not allocate cell widgets."""
-
-    def __init__(self, parent: QObject | None = None):
-        super().__init__(parent)
-        self.headers: list[str] = []
-        self.rows: list[list[Any]] = []
-
-    def set_data(self, headers: list[str], rows: list[list[Any]]) -> None:
-        self.beginResetModel()
-        self.headers = headers
-        self.rows = rows
-        self.endResetModel()
-
-    def rowCount(self, _parent: QModelIndex | None = None) -> int:
-        return len(self.rows)
-
-    def columnCount(self, _parent: QModelIndex | None = None) -> int:
-        return len(self.headers)
-
-    def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole) -> Any:
-        if not index.isValid() or index.row() >= len(self.rows):
-            return None
-        row = self.rows[index.row()]
-        value = row[index.column()] if index.column() < len(row) else ""
-        if role == Qt.ItemDataRole.DisplayRole:
-            return str(value)
-        if role == Qt.ItemDataRole.TextAlignmentRole and isinstance(value, (int, float)):
-            return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        return None
-
-    def headerData(
-        self, section: int, orientation: Qt.Orientation, role: int = Qt.ItemDataRole.DisplayRole
-    ) -> Any:
-        if role != Qt.ItemDataRole.DisplayRole:
-            return None
-        if orientation == Qt.Orientation.Horizontal and section < len(self.headers):
-            return self.headers[section]
-        return section + 1
-
-
-class VirtualDataTable(QTableView):
-    """Read-only, resizable result table backed by a virtual Qt item model."""
-
-    def __init__(self):
-        super().__init__()
-        self.table_model = ResultTableModel(self)
-        self.setModel(self.table_model)
-        self.setAlternatingRowColors(True)
-        self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
-        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
-        self.verticalHeader().setVisible(False)
-        header = self.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        header.setMinimumSectionSize(70)
-        header.setDefaultSectionSize(120)
-        self.setMinimumHeight(190)
-
-    def set_data(self, headers: list[str], rows: list[list[Any]]) -> None:
-        self.table_model.set_data(headers, rows)
-        for column, name in enumerate(headers):
-            self.setColumnWidth(column, min(240, max(90, len(str(name)) * 15)))
-
-    def rowCount(self) -> int:
-        return self.table_model.rowCount()
-
-    def columnCount(self) -> int:
-        return self.table_model.columnCount()
 
 
 MAX_2D_PLOT_POINTS = 2000
@@ -2563,8 +2440,7 @@ class ModelPage(QWidget, AsyncMixin):
         try:
             raw_headers, raw_rows = read_tabular_file(path)
             cleaned = prepare_numeric_table(raw_headers, raw_rows)
-            # Invalidate any restore request for the previously saved dataset so
-            # it cannot overwrite the file the user has just selected.
+            # A pending restore must not overwrite the newly selected file
             self.selection_revision += 1
             self.dataset_request_key = ""
             self.loaded_dataset_key = ""
@@ -3818,6 +3694,9 @@ class OptimizationPage(QWidget, AsyncMixin):
         self.training_bounds: dict[str, tuple[float, float]] = {}
         self.configuration_valid = False
         self.schema_ready_for_optimization = False
+        self.objective_plan = None
+        self.objective_outputs = []
+        self.library_loading = False
         self.optimization_state = "not_started"
         self.selection_revision = 0
         self.doe_refresh_in_flight = False
@@ -4056,7 +3935,7 @@ class OptimizationPage(QWidget, AsyncMixin):
         self.algorithm_parameter_dialog = AlgorithmParameterDialog(
             self.parameter_stack, self._reset_current_algorithm_parameters, self
         )
-        # Compatibility aliases for integrations that used the former GA widgets.
+        # Widget aliases used by desktop integrations
         self.population = self.ga_population
         self.generations = self.ga_generations
         self.schema_hint = QLabel("请选择已有 DOE；目标函数和设计变量将从该任务的训练记录加载。")
@@ -4100,30 +3979,18 @@ class OptimizationPage(QWidget, AsyncMixin):
         tables = QHBoxLayout()
         objective_card, objective_layout = card(
             "目标函数",
-            "名称必须是所选代理模型的输出字段。方向决定最小化或"
-            "最大化；权重用于单目标和强化学习模式下的目标聚合。",
+            "打开目标函数库，选择任务模板并将各项目标绑定到本轮训练输出。",
         )
         self.objectives = DataTable()
         self.objectives.enable_wide_columns()
-        self.objectives.setItemDelegateForColumn(
-            1, ChoiceDelegate([("最小化", "min"), ("最大化", "max")], self.objectives)
-        )
-        self.objectives.setItemDelegateForColumn(
-            2, NumericDelegate(0.0, 1.0, self.objectives)
-        )
-        self.objectives.set_data(["名称", "方向", "权重"], [])
-        self.objectives.itemChanged.connect(self.validate_configuration)
+        self.objectives.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.plan_headers = ["训练输出", "目标函数", "权重", "约束下限", "约束上限"]
+        self.objectives.set_data(self.plan_headers, [])
+        self.library_button = QPushButton("打开目标函数库")
+        self.library_button.clicked.connect(self.open_objective_library)
+        form.addWidget(QLabel("优化任务定义"), 6, 0)
+        form.addWidget(self.library_button, 6, 1, 1, 2)
         objective_layout.addWidget(self.objectives)
-        objective_buttons = QHBoxLayout()
-        add_objective = QPushButton("＋ 添加目标")
-        add_objective.clicked.connect(lambda: self._add_empty_row(self.objectives))
-        delete_objective = QPushButton("删除选中行")
-        delete_objective.setObjectName("Danger")
-        delete_objective.clicked.connect(lambda: self._delete_selected_rows(self.objectives))
-        objective_buttons.addWidget(add_objective)
-        objective_buttons.addWidget(delete_objective)
-        objective_buttons.addStretch()
-        objective_layout.addLayout(objective_buttons)
         tables.addWidget(objective_card, 1)
         variable_card, variable_layout = card(
             "设计变量与边界",
@@ -4188,7 +4055,8 @@ class OptimizationPage(QWidget, AsyncMixin):
             str(item["name"]): (float(item.get("lower", 0.0)), float(item.get("upper", 1.0)))
             for item in inputs
         }
-        weight = 1.0 / len(outputs) if outputs and self.mode.currentData() != "multi" else 1.0
+        self.objective_plan = None
+        self.objective_outputs = outputs
         self.objectives.blockSignals(True)
         self.variables.blockSignals(True)
         self.variables.set_data(
@@ -4202,10 +4070,7 @@ class OptimizationPage(QWidget, AsyncMixin):
                 for item in inputs
             ],
         )
-        self.objectives.set_data(
-            ["名称", "方向", "权重"],
-            [[name, "min", f"{weight:.8g}"] for name in outputs],
-        )
+        self.objectives.set_data(self.plan_headers, [])
         self.objectives.blockSignals(False)
         self.variables.blockSignals(False)
         self.validate_configuration()
@@ -4307,7 +4172,7 @@ class OptimizationPage(QWidget, AsyncMixin):
             item["name"] for item in schema_inputs
             if float(item["lower"]) >= float(item["upper"])
         ]
-        detail = f"已加载 {len(input_names)} 个设计变量和 {len(targets)} 个目标函数。"
+        detail = f"已加载 {len(input_names)} 个设计变量和 {len(targets)} 个训练输出。请在目标函数库中定义优化方案。"
         if constant_names:
             detail += " 以下变量在训练数据中为常量，请手动设置有效上下界：" + "、".join(constant_names)
         self.schema_hint.setText(detail)
@@ -4422,12 +4287,54 @@ class OptimizationPage(QWidget, AsyncMixin):
         self._refresh_optimization_model_hint()
         self.validate_configuration()
 
+    def open_objective_library(self) -> None:
+        if not self.library_button.isEnabled():
+            return
+        revision = self.selection_revision
+        self.library_loading = True
+        self._refresh_optimization_actions()
+
+        def loaded(catalog):
+            self.library_loading = False
+            self._refresh_optimization_actions()
+            if revision != self.selection_revision or not self.library_button.isEnabled():
+                return
+            dialog = ObjectivePlanDialog(catalog, self.objective_outputs, self.objective_plan,
+                                         self.mode.currentData(), self)
+            if dialog.exec() == QDialog.DialogCode.Accepted and revision == self.selection_revision:
+                self.apply_objective_plan(dialog.plan, catalog)
+
+        def failed(message):
+            self.library_loading = False
+            self._refresh_optimization_actions()
+            if revision == self.selection_revision:
+                self.show_error(message)
+
+        self.run_async(lambda: self.client_provider().objective_library(), loaded, failed)
+
+    def apply_objective_plan(self, plan, catalog):
+        self.objective_plan = plan
+        rows = []
+        for term in plan["terms"]:
+            rule = term["rule"]
+            label = catalog["rules"].get(rule, "仅作约束")
+            if rule == "target":
+                label += f" {term['value']:g}"
+            elif rule == "interval":
+                label += f" [{term['low']:g}, {term['high']:g}]"
+            rows.append([term["name"], label, f"{term['weight']:.5g}" if "weight" in term else "—",
+                         term.get("lower", "—"), term.get("upper", "—")])
+        self.objectives.set_data(self.plan_headers, rows)
+        self.validate_configuration()
+
     def _optimization_training_run_selected(self, _index: int) -> None:
         doe_id = self.current_doe_id()
         run_id = str(self.training_run.currentData() or "")
         if not doe_id or not run_id:
             return
         self.current_training_run_id = run_id
+        self.selection_revision += 1
+        self.set_schema({})
         self.target_model_options = {}
         self.target_model_ids = {}
         self.model_selection_button.setText("正在加载候选模型…")
@@ -4437,6 +4344,7 @@ class OptimizationPage(QWidget, AsyncMixin):
         self.optimization_state = "loading"
         self.schema_hint.setText(f"正在加载训练轮次 {run_id}…")
         self._refresh_optimization_actions()
+        self.poll()
         self.run_async(
             lambda: self.client_provider().training_progress(doe_id, run_id),
             lambda data: self._training_schema_loaded(doe_id, revision, data),
@@ -4581,52 +4489,20 @@ class OptimizationPage(QWidget, AsyncMixin):
         self.algorithm.addItem("PPO 强化学习", "ppo") if rl else self.algorithm.addItem("NSGA-II 遗传算法", "nsga2")
         self.parameter_stack.setCurrentIndex(1 if rl else 0)
         self._refresh_algorithm_parameter_summary()
-        self._normalize_default_weights()
         self.validate_configuration()
-
-    def _normalize_default_weights(self) -> None:
-        if self.mode.currentData() == "multi" or not self.objectives.rowCount():
-            return
-        values = []
-        for row in range(self.objectives.rowCount()):
-            try:
-                values.append(float(self.objectives.item(row, 2).text()))
-            except (AttributeError, ValueError):
-                return
-        if not values or abs(sum(values) - len(values)) > 1e-8:
-            return
-        weight = 1.0 / len(values)
-        self.objectives.blockSignals(True)
-        for row in range(self.objectives.rowCount()):
-            self.objectives.item(row, 2).setText(f"{weight:.8g}")
-        self.objectives.blockSignals(False)
 
     def validate_configuration(self, _item=None) -> bool:
         errors: list[str] = []
         warnings: list[str] = []
         error_rows: set[tuple[DataTable, int]] = set()
-        objective_rows = self._cell_rows(self.objectives)
         variable_rows = self._cell_rows(self.variables)
-        objective_names = [row[0] for row in objective_rows]
         variable_names = [row[0] for row in variable_rows]
-        if not objective_rows:
-            errors.append("至少需要一个目标函数")
-        if len(objective_names) != len(set(objective_names)):
-            errors.append("目标函数名称不能重复")
-        weights = []
-        for row_index, row in enumerate(objective_rows):
-            try:
-                if row[1] not in {"min", "max"}:
-                    raise ValueError
-                weight = float(row[2])
-                if not 0 <= weight <= 1:
-                    raise ValueError
-                weights.append(weight)
-            except (ValueError, IndexError):
-                error_rows.add((self.objectives, row_index))
-                errors.append(f"目标第 {row_index + 1} 行的方向或权重无效")
-        if self.mode.currentData() != "multi" and weights and abs(sum(weights) - 1.0) > 1e-8:
-            errors.append("单目标/强化学习模式的目标权重总和必须为 1")
+        if not self.objective_plan:
+            errors.append("请先打开目标函数库并应用优化方案")
+        elif self.mode.currentData() != "multi" and abs(sum(
+            term.get("weight", 0) for term in self.objective_plan["terms"] if term["rule"] != "constraint"
+        ) - 1) > 1e-8:
+            errors.append("请打开目标函数库并重新应用权重")
         if not variable_rows:
             errors.append("至少需要一个设计变量")
         if len(variable_names) != len(set(variable_names)):
@@ -4700,6 +4576,7 @@ class OptimizationPage(QWidget, AsyncMixin):
             self.start_button.setText("重新优化")
         else:
             self.start_button.setText("启动优化")
+        self.library_button.setEnabled(not self.library_loading and not active)
         self.start_button.setEnabled(ready and not active)
         self.stop_button.setEnabled(self.optimization_state in {"queued", "running"})
         self.convergence_button.setEnabled(
@@ -4755,10 +4632,6 @@ class OptimizationPage(QWidget, AsyncMixin):
             if answer != QMessageBox.StandardButton.Yes:
                 return
         try:
-            objectives = [
-                {"name": row[0], "direction": row[1] or "min", "weight": float(row[2] or 1)}
-                for row in self._cell_rows(self.objectives)
-            ]
             variables = [
                 {"name": row[0], "lower": float(row[1]), "upper": float(row[2])}
                 for row in self._cell_rows(self.variables)
@@ -4766,7 +4639,7 @@ class OptimizationPage(QWidget, AsyncMixin):
         except (ValueError, IndexError):
             self.show_error("请检查目标权重和设计变量上下界")
             return
-        if not objectives or not variables:
+        if not self.objective_plan or not variables:
             self.show_error("当前 DOE 没有可用的目标函数或设计变量，请先完成代理模型训练")
             return
         mode = str(self.mode.currentData())
@@ -4800,8 +4673,7 @@ class OptimizationPage(QWidget, AsyncMixin):
             "training_run_id": self.current_training_run_id or None,
             "target_model_ids": dict(self.target_model_ids),
             "mode": mode,
-            "objectives": objectives,
-            "constraints": [],
+            "objective_plan": self.objective_plan,
             "decision_variables": variables,
             "algorithm": {"name": self.algorithm.currentData(), "params": params},
         }

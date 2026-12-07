@@ -10,10 +10,8 @@ from .hyperparameters import normalize_model_params
 def _train_outputs(file: str, vars_out: list[str], n_var: int,
                    model_par: dict[str, Any] | None = None,
                    target_indices: list[int] | None = None):
-    # 1. 加载数据
     X, Y = load_and_preprocess_data(file,vars_out,n_var)
 
-    # 2. 划分数据集并标准化
     (X_train_scaled, X_val_scaled, X_test_scaled,
     Y_train_scaled_list, Y_val_scaled_list, Y_test_scaled_list,
     scalers)= split_data_with_val(X, Y)            
@@ -21,7 +19,6 @@ def _train_outputs(file: str, vars_out: list[str], n_var: int,
     params = normalize_model_params("DNN", model_par)
     indices = target_indices if target_indices is not None else range(len(Y_train_scaled_list))
     for idx in indices:
-        # 简单三层感知机
         cur_model = build_single_output_dnn(
             X_train_scaled.shape[1],
             hidden_layer_1=params["hidden_layer_1"],
@@ -46,29 +43,23 @@ def _train_outputs(file: str, vars_out: list[str], n_var: int,
         ]
         y_train_scaled = Y_train_scaled_list[idx]
         y_val_scaled = Y_val_scaled_list[idx]
-        # 训练模型
         cur_model.fit(
             X_train_scaled, y_train_scaled,
             validation_data=(X_val_scaled, y_val_scaled),
             epochs=params["epochs"],
             batch_size=params["batch_size"],
             callbacks=callbacks,
-            # 1显示训练过程
             verbose=params["verbose"] # type: ignore
         )
 
         pred_scaled = cur_model.predict(X_test_scaled)
         test_scaled = Y_test_scaled_list[idx]
-        # 调用标准化器
         pred = scalers[f'scaler_y_{idx}'].inverse_transform(pred_scaled.reshape(-1, 1)) # type: ignore
         fact = scalers[f'scaler_y_{idx}'].inverse_transform(test_scaled.reshape(-1, 1))
     
-        # 计算相关指标
         r2 = r2_score(fact, pred)
-        # 保存并打印当前结果
         save_model(f"{vars_out[idx + n_var]}",cur_model,r2,fact,pred,scalers,"DNN")
-        # 多输出任务会连续创建多个 Keras 模型；保存后立即释放当前计算图，
-        # 避免模型和线程资源随输出目标数量持续累积。
+        # 逐目标释放计算图，避免多个模型持续占用资源
         del cur_model
         keras_backend.clear_session()
 

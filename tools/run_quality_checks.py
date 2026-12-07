@@ -49,14 +49,11 @@ def _tool_command(name: str) -> str:
 
 def _commands(report_dir: Path, min_score: float, with_security: bool) -> list[tuple[str, list[str]]]:
     coverage_file = report_dir / "coverage.json"
-    # 测试临时目录放在系统临时区 避免重复运行时报告目录残留导致清理失败
-    pytest_temp_dir = Path(tempfile.gettempdir()) / f"mobo-quality-pytest-{os.getpid()}"
     commands = [
         (
             "tests",
             [
                 sys.executable, "-m", "pytest", "-m", "not slow",
-                f"--basetemp={pytest_temp_dir}",
                 "--cov=mobo", "--cov=work_platform.mobo_ui",
                 f"--cov-report=json:{coverage_file}",
             ],
@@ -89,15 +86,14 @@ def _commands(report_dir: Path, min_score: float, with_security: bool) -> list[t
 def _run_check(name: str, command: list[str], report_dir: Path) -> CheckResult:
     print(f"[RUN] {name}", flush=True)
     started = time.monotonic()
-    completed = subprocess.run(
-        command,
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
+    if name == "tests":
+        # DEFORM and DNN tests also create temporary files outside pytest's tmp_path.
+        with tempfile.TemporaryDirectory(prefix="test-work-", dir=report_dir) as scratch:
+            env = {**os.environ, "TMPDIR": scratch, "TMP": scratch, "TEMP": scratch}
+            command = [*command, f"--basetemp={Path(scratch) / 'pytest'}"]
+            completed = _execute(command, env)
+    else:
+        completed = _execute(command)
     duration = round(time.monotonic() - started, 2)
     log_path = report_dir / f"{name}.log"
     output = completed.stdout
@@ -107,6 +103,13 @@ def _run_check(name: str, command: list[str], report_dir: Path) -> CheckResult:
     state = "PASS" if completed.returncode == 0 else "FAIL"
     print(f"[{state}] {name} {duration:.2f}s -> {log_path}", flush=True)
     return CheckResult(name, command, completed.returncode, duration, log_path.name)
+
+
+def _execute(command: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        command, cwd=ROOT, env=env, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", check=False,
+    )
 
 
 def _markdown(results: list[CheckResult], score: dict | None) -> str:

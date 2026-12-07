@@ -183,16 +183,19 @@ def main() -> None:
     ])
 
     # 11 优化任务
+    call("GET", "/api/v1/hust/doe/optimize/templates")
     call("POST", "/api/v1/hust/doe/optimize/start", json={
         "id": doe_id,
         "mode": "multi",
         "training_run_id": training["data"]["selected_run_id"],
         "target_model_ids": target_model_ids,
-        "objectives": [
-            {"name": "grain", "direction": "min"},
-            {"name": "load", "direction": "min"},
-        ],
-        "constraints": [],
+        "objective_plan": {
+            "template_id": "gh4169-ring-single-task-1",
+            "terms": [
+                {"target": "average_grain_size", "name": "grain", "rule": "min", "weight": 1},
+                {"target": "die_load_y", "name": "load", "rule": "min", "weight": 1},
+            ],
+        },
         "decision_variables": [
             {"name": "temperature", "lower": 900, "upper": 1100},
             {"name": "speed", "lower": 10, "upper": 50},

@@ -30,30 +30,13 @@ from .common import (
     normal_max_absolute_error,
 )
 from .hyperparameters import normalize_model_params
+from .families import MODEL_FAMILIES
 
 output_dir = str(TEST_DIR)
 os.makedirs(output_dir, exist_ok=True)
 output_path = os.path.join(output_dir, "evaluate_history_result.txt")
 
 
-# @brief  目标值评价摘要类
-# @return None
-# @author MingrHu
-# @date   2026/01/20
-# @param  model_name         模型名称
-# @param  target_index       目标值索引
-# @param  target_name        目标值名称
-# @param  n_splits           折数
-# @param  n_samples          样本数
-# @param  r2_mean            R2 系数均值
-# @param  r2_std             R2 系数标准差
-# @param  nmae_mean          归一化平均绝对误差均值
-# @param  nmae_std           归一化平均绝对误差标准差
-# @param  mae_mean           平均绝对误差均值
-# @param  mae_std            平均绝对误差标准差
-# @param  rmse_mean          均方根误差均值
-# @param  rmse_std           均方根误差标准差
-# @param  max_error_mean     最大误差均值
 @dataclass(frozen=True)
 class TargetCVSummary:
     model_name: str
@@ -108,19 +91,8 @@ class _HoldoutSplit:
         yield train_indices, test_indices
 
 
-# @brief  代理模型评估类
-# @return None
-# @author MingrHu
-# @date   2026/01/20
-# @param  data_file          数据集文件
-# @param  vars_out           数据集的输入参数和输出目标值名
-# @param  n_vars             自变量X 输入参数个数
-# @param  n_splits           折数（可选）
-# @param  shuffle            是否打乱数据（可选）
-# @param  random_state       随机种子（可选）
-# @param  model_params       模型参数字典（可选）
 class SurrogateModelEvaluator:
-    DEFAULT_MODELS: Tuple[str, ...] = ("PRG", "SVR", "RF", "KM", "DNN")
+    DEFAULT_MODELS: Tuple[str, ...] = tuple(MODEL_FAMILIES.values())
 
     def __init__(
         self,
@@ -149,14 +121,6 @@ class SurrogateModelEvaluator:
             raise ValueError("max_workers 必须 >= 1 或为 None")
         self.max_workers = max_workers
 
-    # @brief  评估代理模型
-    # @return 目标值评价摘要列表
-    # @author MingrHu
-    # @date   2026/01/20
-    # @param  models             模型名称序列（可选）
-    # @param  target_indices     目标值索引序列（可选）
-    # @param  target_names       目标值名称序列（可选）
-    # @param  score_weights      分数权重元组 (w1, w2)
     def evaluate(
         self,
         models: Optional[Sequence[str]] = None,
@@ -232,7 +196,7 @@ class SurrogateModelEvaluator:
 
         def evaluate_target(job: tuple[int, str]) -> TargetCVSummary:
             target_idx, target_name = job
-            # 每个目标使用独立划分器，避免在线程间共享可迭代器状态。
+            # 各目标独立划分，避免线程共享迭代状态
             target_kf = (
                 _HoldoutSplit(self.random_state)
                 if self.n_splits == 1
@@ -273,7 +237,7 @@ class SurrogateModelEvaluator:
                     ordered[futures[future]] = future.result()
         finally:
             if model_name == "DNN":
-                # clear_session 是 Keras 全局操作，不能在其他目标仍训练时调用。
+                # clear_session 会清理 Keras 全局状态，须等所有目标训练结束
                 keras_backend.clear_session()
         return [summary for summary in ordered if summary is not None]
 
@@ -285,13 +249,6 @@ class SurrogateModelEvaluator:
         logical_cpus = os.cpu_count() or 1
         return min(target_count, max(1, logical_cpus // 2), 8)
 
-    # @brief  保存评估报告
-    # @return None
-    # @author MingrHu
-    # @date   2026/01/20
-    # @param  summaries         目标值交叉验证摘要序列
-    # @param  text_path         文本报告路径（可选）
-    # @param  json_path         JSON 报告路径（可选）
     def save_report(
         self,
         summaries: Sequence[TargetCVSummary],
@@ -310,15 +267,9 @@ class SurrogateModelEvaluator:
             with open(json_path, "w", encoding="utf-8") as f:
                 json.dump(payload, f, ensure_ascii=False, indent=2)
 
-    # @brief  格式化报告行
-    # @return 报告行列表
-    # @author MingrHu
-    # @date   2026/01/20
-    # @param  summaries         目标值交叉验证摘要序列
     def format_report_lines(self, summaries: Sequence[TargetCVSummary]) -> List[str]:
         lines: List[str] = []
         lines.append("=" * 100)
-        # 生成当前时间
         current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         lines.append(f"MingrHu-{current_time}-进行模型评价")
         lines.append(f"数据集Data: {self.data_file}")
@@ -348,13 +299,6 @@ class SurrogateModelEvaluator:
 
         return lines
 
-    # @brief  解析目标值名称
-    # @return 目标值名称列表
-    # @author MingrHu
-    # @date   2026/01/20
-    # @param  n_targets         目标值列数
-    # @param  target_indices    目标值索引序列
-    # @param  target_names      目标值名称序列（可选）
     def _resolve_target_names(
         self,
         *,
@@ -376,16 +320,6 @@ class SurrogateModelEvaluator:
 
         return [f"target_{i}" for i in target_indices]
 
-    # @brief  评估模型
-    # @return None
-    # @author MingrHu
-    # @date   2026/01/20
-    # @param  X                输入特征矩阵
-    # @param  y                目标值向量
-    # @param  kf               数据划分器
-    # @param  model_name       模型名称
-    # @param  target_index     目标值索引
-    # @param  target_name      目标值名称
     def _evaluate_one(
         self,
         *,
@@ -420,7 +354,6 @@ class SurrogateModelEvaluator:
             model = self._build_model(model_name=model_name, input_dim=X_train_scaled.shape[1])
 
             train_start = time.perf_counter()
-            # 差异化训练：DNN 单独处理
             if model_name == "DNN":
                 self._fit_dnn(model, X_train_scaled, y_train_scaled)
             else:
@@ -470,12 +403,6 @@ class SurrogateModelEvaluator:
             score=None,
         )
 
-    # @brief  构建模型
-    # @return None
-    # @author MingrHu
-    # @date   2026/01/20
-    # @param  model_name       模型名称
-    # @param  input_dim        输入维度
     def _build_model(self, *, model_name: str, input_dim: int):
         params = normalize_model_params(model_name, self.model_params.get(model_name, {}))
 
@@ -526,13 +453,6 @@ class SurrogateModelEvaluator:
 
         raise ValueError(f"Unsupported model_name: {model_name}")
 
-    # @brief  训练 DNN 模型
-    # @return None
-    # @author MingrHu
-    # @date   2026/01/20
-    # @param  model             DNN 模型实例
-    # @param  X_train_scaled    缩放后的训练特征矩阵
-    # @param  y_train_scaled    缩放后的训练目标值向量
     def _fit_dnn(self, model, X_train_scaled: np.ndarray, y_train_scaled: np.ndarray) -> None:
         params = normalize_model_params("DNN", self.model_params.get("DNN", {}))
 
@@ -560,12 +480,6 @@ class SurrogateModelEvaluator:
             verbose=params["verbose"],
         )
 
-    # @brief  计算并更新模型评估分数
-    # @return None
-    # @author MingrHu
-    # @date   2026/01/20
-    # @param  summaries         目标值交叉验证摘要列表
-    # @param  score_weights     分数权重元组 (w1, w2)
     def _attach_scores_in_place(
         self,
         summaries: List[TargetCVSummary],

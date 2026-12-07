@@ -18,14 +18,11 @@ def _validKeyFrames(AllLines: List[List[str]]) -> List[List[str]]:
     return [lines for lines in AllLines if len(lines) > MIN_VALID_KEY_LINES]
 
 
-##########################################################
-###################自定义提取函数部分########################
 def _extractMaxStress(AllLines:List[List[str]],obj_id:str,inprogress:bool,select_component=None)->str:
     finall_res = -1.0
     frames = _validKeyFrames(AllLines)
     if not frames:
         return "0.00"
-    # 找首行
     def fun(lines:List[str])->float:
         res,pos,num = 0,-1,0
         for row,line in enumerate(lines):
@@ -34,7 +31,6 @@ def _extractMaxStress(AllLines:List[List[str]],obj_id:str,inprogress:bool,select
                 pos = row
                 num = int(arry[2])
                 break
-        # 从首行开始遍历
         if pos != -1 and num > 0:
             cnt = 1
             index = pos + 1
@@ -158,13 +154,7 @@ def _extractEffectiveStrainStdv(AllLines: List[List[str]], obj_id: str,
     return "{:.6f}".format(max((fun(lines) for lines in frames), default=0.0))
 
 
-########################Helper#######################
 
-#  @brief 计算等效应力
-#  von-misses准则
-#  @return 
-#  @author Hu Mingrui
-#  @date   2025/06/03
 def calculate_von_mises(stress):
     """计算等效应力 (Von Mises Stress)"""
     sxx, syy, szz, sxy, syz, sxz = stress

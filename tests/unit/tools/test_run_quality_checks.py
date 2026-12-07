@@ -23,9 +23,29 @@ def test_commands_add_security_only_when_requested(tmp_path):
 
     assert basic == ["tests", "ruff", "complexity", "documentation", "score"]
     assert secured[-1] == "dependency-security"
-    pytest_command = dict(basic_commands)["tests"]
-    basetemp = next(value for value in pytest_command if value.startswith("--basetemp="))
-    assert str(tmp_path) not in basetemp
+
+
+def test_tests_and_workers_share_an_isolated_writable_directory(tmp_path, monkeypatch):
+    import subprocess
+
+    module = _load_module()
+    directories = []
+
+    def capture(command, env):
+        scratch = Path(env["TMPDIR"])
+        assert scratch == Path(env["TEMP"]) == Path(env["TMP"])
+        assert command[-1] == f"--basetemp={scratch / 'pytest'}"
+        assert scratch.parent == tmp_path
+        (scratch / "worker.json").write_text("{}", encoding="utf-8")
+        directories.append(scratch)
+        return subprocess.CompletedProcess(command, 1, "", "test failure")
+
+    monkeypatch.setattr(module, "_execute", capture)
+    for _ in range(2):
+        assert not module._run_check("tests", ["pytest"], tmp_path).passed
+    assert directories[0] != directories[1]
+    assert all(not path.exists() for path in directories)
+    assert (tmp_path / "tests.log").read_text(encoding="utf-8") == "test failure"
 
 
 def test_markdown_contains_score_and_failed_check():

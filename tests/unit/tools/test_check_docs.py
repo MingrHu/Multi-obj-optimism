@@ -19,3 +19,9 @@ def _load_checker():
 def test_repository_documentation_is_consistent():
     checker = _load_checker()
     assert checker.check_repository(ROOT) == []
+
+
+def test_missing_protocol_is_reported_without_attempting_to_read_it(tmp_path, monkeypatch):
+    checker = _load_checker()
+    monkeypatch.setattr(checker, "build_surface", lambda root: {})
+    assert "缺少文档：docs/api/DOE_HTTP_API.md" in checker.check_repository(tmp_path)

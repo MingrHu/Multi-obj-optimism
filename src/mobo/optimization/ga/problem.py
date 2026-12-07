@@ -4,6 +4,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 import numpy as np
 from pymoo.core.problem import Problem
 
+from mobo.optimization.objective_library import deviation
+
 
 @dataclass(frozen=True)
 class ObjectiveSpec:
@@ -13,6 +15,7 @@ class ObjectiveSpec:
     minimize: bool = True
     scaler_x: Any = None
     scaler_y: Any = None
+    function: Optional[dict] = None
 
 
 @dataclass(frozen=True)
@@ -235,6 +238,12 @@ class SurrogateOptimizationProblem(Problem):
         objective_count = len(self.objectives)
         objective_raw = raw_values[:, :objective_count]
         objective_scaled = scaled_values[:, :objective_count]
+        scores = objective_raw.copy()
+        for index, spec in enumerate(self.objectives):
+            if spec.function:
+                scaler_y = spec.scaler_y or self.scalers[f"scaler_y_{spec.y_index}"]
+                scores[:, index] = deviation(objective_raw[:, index], spec.function)
+                objective_scaled[:, index] = scores[:, index] / scaler_y.scale_[0]
         signs = np.asarray(
             [1.0 if objective.minimize else -1.0 for objective in self.objectives]
         )
@@ -243,7 +252,7 @@ class SurrogateOptimizationProblem(Problem):
                 objective_scaled * signs
             ) @ np.asarray(self.objective_weights, dtype=float).reshape(-1, 1)
         else:
-            objective_values = objective_raw * signs
+            objective_values = scores * signs
 
         raw_by_name = {
             spec.name: raw_values[:, index]
