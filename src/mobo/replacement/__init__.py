@@ -11,12 +11,17 @@ from .deform_parameters import (
     replace_object_temperature,
     replace_ring_die_temperature,
     replace_ring_contact_parameters,
+    replace_tc18_parameters,
     rescale_movctl_speed_profile,
 )
 from .registry import ReplacementRegistry
 
 
 registry = ReplacementRegistry()
+registry.register_fn(
+    ("die_temperature", "top_die_speed", "shear_friction_factor", "contact_heat_transfer"),
+    replace_tc18_parameters, kind="document", name="tc18_forging",
+)
 registry.register_fn(
     "roll_tmp", partial(replace_keyword_last_value, keyword="REFTMP"),
     kind="line",

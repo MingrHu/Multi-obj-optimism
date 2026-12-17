@@ -139,6 +139,7 @@
     "extraction/deform_targets.py",
     "extraction/registry.py",
     "extraction/ring_roundness.py",
+    "extraction/tc18.py",
     "optimization/__init__.py",
     "optimization/convergence.py",
     "optimization/ga/__init__.py",

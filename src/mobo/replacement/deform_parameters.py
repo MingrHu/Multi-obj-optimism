@@ -124,6 +124,52 @@ def _replace_nodal_temperature(
     return rendered
 
 
+def replace_tc18_parameters(
+    lines: Sequence[str], bindings: Sequence[ParameterBinding],
+) -> list[str]:
+    """TC18 单工步固定五列 一次写入两模初温及两个接触面"""
+    expected = {
+        "workpiece_temperature": ("workpiece", 875, 965),
+        "die_temperature": ("both_dies", 300, 700),
+        "top_die_speed": ("topdie", 5, 40),
+        "shear_friction_factor": ("workpiece", 0.2, 0.4),
+        "contact_heat_transfer": ("workpiece", 3, 7),
+    }
+    if len(bindings) != len(expected) or {b.name for b in bindings} != set(expected):
+        raise ValueError("TC18 必须使用完整的五个工艺参数")
+    values = {}
+    for b in bindings:
+        obj, low, high = expected[b.name]
+        if b.object_name != obj or not low <= _finite_value(b.value) <= high:
+            raise ValueError(f"TC18 {b.name} 要求对象 {obj} 且取值在 [{low}, {high}]")
+        values[b.name] = format_deform_float(b.value)
+
+    # 坯料初温由共享的 workpiece_temperature 替换器写入
+    fields = {("MOVCTL", "2"): ("top_die_speed", ("1", "0", "0", "0", "1"))}
+    for die in ("2", "3"):
+        fields["NDTMP", die] = ("die_temperature", ("0",))
+        fields["FRCFAC", "1", die] = ("shear_friction_factor", ("1", "0"))
+        fields["IHTCOF", "1", die] = ("contact_heat_transfer", ("0",))
+    result = list(lines)
+    found = set()
+    for i, line in enumerate(lines):
+        tokens = line.split()
+        if not tokens or tokens[0] not in {"MOVCTL", "NDTMP", "FRCFAC", "IHTCOF"}:
+            continue
+        key = tuple(tokens[:3] if tokens[0] in {"FRCFAC", "IHTCOF"} else tokens[:2])
+        if key not in fields:
+            continue
+        name, mode = fields[key]
+        if (key in found or len(tokens) != len(key) + len(mode) + 1
+                or list(map(float, tokens[len(key):-1])) != list(map(float, mode))):
+            raise ValueError(f"TC18 记录重复或模式不匹配: {line.strip()}")
+        found.add(key)
+        result[i] = _replace_token(line, -1, values[name])
+    if missing := fields.keys() - found:
+        raise ValueError(f"TC18 缺少记录: {sorted(missing)}")
+    return result
+
+
 def replace_ring_contact_parameters(
     lines: Sequence[str], bindings: Sequence[ParameterBinding],
 ) -> list[str]:

@@ -147,6 +147,9 @@ class TaskDefinitionEditor(QWidget):
         self.parameter_table.setToolTip(
             "上下限相同可输入固定值；抽样文件统一保留两位小数。\n"
             "workpiece_temperature：工件初温（NDTMP，℃）\n"
+            "die_temperature：TC18 上下模共同初温（both_dies，℃）\n"
+            "top_die_speed：TC18 上模沿 +Z 合模速度（mm/s）\n"
+            "shear_friction_factor、contact_heat_transfer：TC18 两接触面共用摩擦因子和换热系数\n"
             "ring_die_temperature：对象2～5共同初温（NDTMP，℃）\n"
             "pressure_roll_profile_peak_speed：芯辊进给峰值（mm/s），单梯形面积14.513mm，SMAX=14.5001mm即停\n"
             "driving_roll_rad_speed：驱动辊角速度（rad/s）\n"
@@ -533,7 +536,7 @@ class TaskDefinitionEditor(QWidget):
     def _object_names() -> list[str]:
         from mobo.automation.config import DeformConfig
 
-        return [*DeformConfig.OBJ_DEF.keys(), "ring_dies"]
+        return [*DeformConfig.OBJ_DEF.keys(), "ring_dies", "both_dies"]
 
     @staticmethod
     def _target_names() -> list[str]:

@@ -154,6 +154,7 @@ def _validate_parameters(parameters: list[dict[str, Any]], label: str) -> None:
             value for value in objects
             if DeformConfig.get_object_id(value) is None
             and not (name == "ring_die_temperature" and value == "ring_dies")
+            and not (name == "die_temperature" and value == "both_dies")
         ]
         if invalid_objects:
             raise ValueError(f"{label}参数 {index} 包含未知对象: {', '.join(invalid_objects)}")

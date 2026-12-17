@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Any, List, Sequence
 
 from mobo.common.logging import logger
+from mobo.extraction.tc18 import TARGETS as TC18_TARGETS, terminal_metrics
 from .config import DeformConfig
 from .dataset_format import format_dataset_row
 from .keyfile import derive_output_path, read_key_frames
@@ -78,6 +79,21 @@ def export_saved_step_keys(db_file: str, save_dir: str) -> List[str]:
     return key_files
 
 
+def _saved_load(keys: Sequence[str], obj: str, component: int) -> str:
+    """只读每个保存步的目标 FORCE 行  缺失时不补零。"""
+    import math
+
+    loads = []
+    for key in keys:
+        with open(key, encoding="utf-8") as stream:
+            force = next((line.split() for line in stream
+                          if line.startswith("FORCE") and line.split()[:2] == ["FORCE", obj]), None)
+        if force is None or not math.isfinite(value := float(force[2+component])):
+            raise ValueError(f"{key} 缺少有效 FORCE 分量")
+        loads.append(abs(value))
+    return f"{max(loads):.2f}"
+
+
 def _extract_values(
     db_file: str,
     step_dir: str,
@@ -88,11 +104,19 @@ def _extract_values(
     target_names, object_names, select_components = target_table
     terminal_key = export_terminal_key(db_file, step_dir)
     terminal_frames = read_key_frames([terminal_key])
+    metrics = {}
+    if TC18_TARGETS.keys() & set(target_names):
+        metrics = terminal_metrics(terminal_frames[-1])
     saved_keys: List[str] = []
     saved_frames: List[List[str]] = []
     if any(in_progress):
         saved_keys = export_saved_step_keys(db_file, step_dir)
-        saved_frames = read_key_frames(saved_keys)
+        if metrics and all(name == "load" or not progress
+                           for name, progress in zip(target_names, in_progress, strict=True)):
+            # 数十个保存步可达数 GB  仅逐帧读取上模载荷
+            saved_frames = []
+        else:
+            saved_frames = read_key_frames(saved_keys)
 
     values: List[str] = []
     for index, target_name in enumerate(target_names):
@@ -101,6 +125,12 @@ def _extract_values(
             raise ValueError(f"未知目标提取器: {target_name}")
         object_id = DeformConfig.get_object_id(object_names[index])
         use_progress = bool(in_progress[index])
+        if target_name in metrics and object_id == "1" and not use_progress:
+            values.append(metrics[target_name])
+            continue
+        if metrics and use_progress and not saved_frames and target_name == "load":
+            values.append(_saved_load(saved_keys, object_id, select_components[index]))
+            continue
         values.append(extractor(
             saved_keys if use_progress else [terminal_key],
             saved_frames if use_progress else terminal_frames,

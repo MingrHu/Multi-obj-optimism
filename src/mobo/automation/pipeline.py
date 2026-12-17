@@ -17,7 +17,7 @@ from .extract import extract_dataset, extract_dataset_row
 from .incremental import IncrementalDataset
 from .keyfile import derive_output_path, generate_key_files
 from .sampling import ParamRanges, generate_samples
-from .solver import DeformSolver, key_to_db_batch, recover_interrupted_db
+from .solver import DeformSolver, key_to_db_batch, recover_interrupted_db, tc18_controller
 from .execution_control import BatchStopped, batch_scope, current_control, check_stopped
 
 
@@ -224,6 +224,9 @@ class ForgingTask:
         def work() -> None:
             if self.dry_run:
                 return
+            tc18 = "top_die_speed" in self.param_table[0]
+            if tc18:
+                tc18_controller(os.path.dirname(self.db_files[0]))
             key_to_db_batch(key_paths, db_paths)
             incremental_dataset = None
             if self.incremental:
@@ -255,9 +258,15 @@ class ForgingTask:
                 {"required_stroke": ("3", 1, STOP_STROKE)}
                 if "pressure_roll_profile_peak_speed" in self.param_table[0] else {}
             )
-            DeformSolver(max_parallel=self.max_parallel,
-                         process_info_file=self.process_info_file,
-                         on_completed=on_completed, **stroke_options).run_all(self.db_files)
+            if tc18:
+                stroke_options = {"tc18": True}
+            solver = DeformSolver(
+                max_parallel=self.max_parallel, process_info_file=self.process_info_file,
+                on_completed=on_completed, **stroke_options,
+            )
+            solver.run_all(self.db_files)
+            if tc18 and self.process_info_file and solver.pending_db_files(self.db_files):
+                raise RuntimeError("TC18 尚有未通过终态验收的工况，详见求解日志")
 
         thread = self._run_async("求解运行", work)
         if thread is not None:

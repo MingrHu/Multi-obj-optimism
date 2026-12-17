@@ -23,6 +23,7 @@ from .deform_targets import (
 )
 from .registry import ExtractorRegistry, registry
 from .ring_roundness import extract_ring_roundness
+from .tc18 import TARGETS as TC18_TARGETS
 
 # ---- 注册内置提取器（通用工件的 DEFORM 目标提取，key_lines 约定）----
 registry.register_fn("generic", "stress", _extractMaxStress, kind="key_lines",
@@ -49,6 +50,11 @@ registry.register_fn(
     partial(extract_ring_roundness, which="outer"),
     kind="key_file", description="碾环外圈圆度（MZC/LSC）",
 )
+
+
+for name, extractor in TC18_TARGETS.items():
+    registry.register_fn("generic", name, extractor, kind="key_lines",
+                         description="TC18 终态工件体积加权统计")
 
 
 __all__ = [

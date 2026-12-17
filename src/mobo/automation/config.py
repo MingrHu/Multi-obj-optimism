@@ -15,6 +15,7 @@ from mobo.extraction.deform_targets import (
     _extractUsrGrainStdv,
 )
 from mobo.extraction.ring_roundness import extract_ring_roundness
+from mobo.extraction.tc18 import TARGETS as TC18_TARGETS
 
 
 # ===================== 目标提取适配器 =====================
@@ -70,6 +71,7 @@ class DeformConfig:
     # ===================== 目标函数映射 =====================
     # 统一签名 fn(key_files, frames, obj_id, in_progress, select_component) -> str
     TAR_FUNC: dict[str, Any] = {
+        **{name: partial(_lines_target, fn) for name, fn in TC18_TARGETS.items()},
         'stress': partial(_lines_target, _extractMaxStress),
         'load': partial(_lines_target, _extractMaxLoad),
         'strain_std': partial(_lines_target, _extractEffectiveStrainStdv),

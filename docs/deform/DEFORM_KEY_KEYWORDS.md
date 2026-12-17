@@ -621,3 +621,44 @@ Ruff和文档一致性检查通过。上述验证不等于真实DEFORM收敛验�
 依据本机 DEFORM v11 手册的 Running Simulations 章节：Simulation Graphics（FOR003 命名）、
 Start, Stop and Resume Simulation（停止与继续）、Trouble Shooting Simulation Running（负步号重启），
 以及 Keyword Documentation 中的 DBREAD、GENDB。
+
+## TC18 起落架支柱五参数单工步模锻
+
+桌面单工步页选择“TC18起落架支柱单工步模锻（上下模同初温）”。内置任务
+`tc18-landing-gear-single-task-1` 读取 `KEY_FILE_DIR/tc18_moduan_zhou/tc18-key.KEY`，
+使用独立目录 `AUTO_SINGLE_DIR/tc18_landing_gear_shared_die_v1`。
+数据目录由 `MOBO_DATA_DIR` 指定。模板及求解器均为本地资源，不随 Git 发布。
+无表头 TSV 每行五列，按下表顺序输入。LHS 可追加 32 组上下界组合。
+
+| 列名 | 窗口 | KEY 常量记录 |
+|---|---|---|
+| workpiece_temperature | 875–965 °C | NDTMP 1 0 |
+| die_temperature | 300–700 °C | NDTMP 2 0 和 NDTMP 3 0 共用一个值 |
+| top_die_speed | 5–40 mm/s | MOVCTL 2 1 0 0 0 1 的末值 |
+| shear_friction_factor | 0.20–0.40 | FRCFAC 1 j 1 0 |
+| contact_heat_transfer | 3–7 kW/(m²·K) | IHTCOF 1 j 0 |
+
+两种接触参数各自同步写入 j=2、3。上下模共用初温，成形过程温度由传热求解决定。
+原始文件的 800 °C 模温仅供基准复算，超出 DOE 窗口。保留 REFTMP、USRSUB、材料表和网格。
+PDIE=2，DSMAX=0.02 mm，NSTEP=1000。终态按 MDSOBJ 2 3 3 2 检查两参考点 Z 向
+间距 2 mm 和上模正向行程 17.59426 mm，两项绝对容差均为 0.001 mm。
+
+### 本地验证与求解
+
+```python
+from mobo.automation import TC18_LANDING_GEAR_SINGLE_TASK_1 as task
+
+samples = task.generate_samples(n_samples=8, include_boundaries=True)
+keys = task.prepare_keys(samples)
+```
+
+真实计算前，按 DEFORM V11 手册 §8.4 在独立部署中配置 32 位用户引擎，
+用现有 `MOBO_DEF_ARM_CTL` 指向该部署的控制程序。启动前核对同目录
+`DEF_SIM.EXE` 的 SHA-256 与 `automation/solver.py` 中 TC18_ENGINE_SHA256 一致。
+工作目录中存在 64bit.DAT 或引擎不符时不启动。日志须确认 32 位运行，复算原始工况
+并核实本构及组织变量后再用于批量研究。路径检查与文件哈希无法单独证明材料子程序的物理含义。
+
+输出依次为保存步上模绝对 Z 载荷峰值、等效应变总体标准差、损伤 P99、
+USRELM 第三列 avergs_ 的均值和总体标准差。后四项由 `extraction/tc18.py`
+按终态工件全部 TET4 的体积加权，包含飞边。损伤 P99 取按值升序累计达到总体积 99% 的首个值。
+avergs_ 按原始数值输出，其物理单位待核实。保留终态 KEY 供几何重建，未定义成品掩码和目标型面前不计算型面误差。

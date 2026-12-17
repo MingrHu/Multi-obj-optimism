@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -30,6 +31,7 @@ from typing import Any, BinaryIO, Callable, Iterator, List, Sequence
 from mobo.common.logging import logger
 from mobo.common.paths import LOGS_DIR
 from mobo.common.ring_control import TRAPEZOID_STROKE
+from mobo.extraction.tc18 import terminal_metrics
 
 from .execution_control import (BatchStopped, batch_scope, check_stopped, current_control, process_alive)
 
@@ -292,23 +294,55 @@ def recover_interrupted_db(db_path: str) -> bool:
     return recovered
 
 
-def solve_db_sync(db_path: str, *, required_stroke: tuple[str, int, float] | None = None) -> None:
+TC18_ENGINE_SHA256 = "400eeff328a55e326abe981259d1eb545a19715612e968b3dfd7cb7e056b8ed1"
+
+
+def tc18_controller(work_dir: str) -> str:
+    """V11 的用户引擎须与专用控制程序同目录  不覆盖系统安装。"""
+    controller = shutil.which(DEF_ARM_CTL)
+    if not controller:
+        raise FileNotFoundError("TC18 找不到 DEFORM 控制程序")
+    engine = Path(controller).resolve().with_name("DEF_SIM.EXE")
+    if (Path(work_dir) / "64bit.DAT").exists():
+        raise RuntimeError("TC18 工作目录存在 64bit.DAT，请使用独立工作区")
+    with engine.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if digest != TC18_ENGINE_SHA256:
+        raise RuntimeError(f"TC18 二次开发求解器不匹配，请核实 MOBO_DEF_ARM_CTL 同目录的 {engine}，SHA256={digest}")
+    logger.info(f"TC18 使用 {engine} SHA256={digest}")
+    return str(Path(controller).resolve())
+
+
+def validate_tc18_db(db_path: str) -> None:
+    """求解和续跑均以 DB 最新结果集重新核验，避免误收保护停止的样本。"""
+    with tempfile.TemporaryDirectory(prefix="mobo_tc18_") as directory:
+        key = Path(directory) / "terminal.KEY"
+        db_to_key(db_path, str(key))
+        terminal_metrics(key.read_text(encoding="utf-8").splitlines())
+
+
+def solve_db_sync(db_path: str, *, required_stroke: tuple[str, int, float] | None = None,
+                  tc18: bool = False) -> None:
     """同一数据库仅允许一个求解器，取消仅作用于登记的进程树。"""
     with _interprocess_lock(db_path + ".run.lock", blocking=False):
-        _solve_db_sync_unlocked(db_path, required_stroke=required_stroke)
+        _solve_db_sync_unlocked(db_path, required_stroke=required_stroke, tc18=tc18)
 
 
-def _solve_db_sync_unlocked(db_path: str, *, required_stroke=None) -> None:
+def _solve_db_sync_unlocked(db_path: str, *, required_stroke=None, tc18: bool = False) -> None:
     """同步求解单个 DB，并以进程返回码和 LOG 的 NORMAL STOP 判定成功。"""
     work_dir = os.path.dirname(os.path.abspath(db_path))
-    _configure_solver_bits(work_dir)
+    if tc18:
+        controller = tc18_controller(work_dir)
+    else:
+        _configure_solver_bits(work_dir)
+        controller = DEF_ARM_CTL
     stem = os.path.splitext(os.path.basename(db_path))[0]
     check_stopped()
     if any(os.path.exists(os.path.join(work_dir, name)) for name in ("FOR003", "FOR003.LOCK", ".mobo_interrupted", "DEFORM_RUNNING_JOB_STATUS.TXT")):
         if not recover_interrupted_db(db_path):
             raise RuntimeError("中断数据库无法恢复，请从原始 KEY 重新生成 DB")
     process = subprocess.Popen(
-        DEF_ARM_CTL,
+        controller,
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.STDOUT,
@@ -339,6 +373,8 @@ def _solve_db_sync_unlocked(db_path: str, *, required_stroke=None) -> None:
         raise RuntimeError(f"DEFORM 未生成求解日志: {log_path}")
     with open(log_path, "r", encoding="utf-8", errors="ignore") as f:
         log_text = f.read()
+    if tc18 and ("32bit simulation" not in log_text or "ERROR" in log_text.upper()):
+        raise RuntimeError(f"TC18 未确认 32 位求解或日志包含错误: {log_path}")
     normal_markers = (
         "NORMAL STOP",
         "Simulation Module Indicates End of Simulation",
@@ -348,6 +384,8 @@ def _solve_db_sync_unlocked(db_path: str, *, required_stroke=None) -> None:
     message_path = os.path.join(work_dir, stem + ".MSG")
     if not os.path.isfile(message_path) or os.path.getsize(message_path) == 0:
         raise RuntimeError(f"DEFORM 未产生求解消息，不能判定模拟完成: {message_path}")
+    if tc18:
+        validate_tc18_db(db_path)
     if required_stroke is not None:
         validate_db_stroke(db_path, required_stroke)
 
@@ -437,7 +475,8 @@ class DeformSolver:
 
     def __init__(self, max_parallel: int = 12,process_info_file:str = "",
                  on_completed: Callable[[str], None] | None = None,
-                 required_stroke: tuple[str, int, float] | None = None) -> None:
+                 required_stroke: tuple[str, int, float] | None = None,
+                 tc18: bool = False) -> None:
         """
         :param max_parallel: 最大并行求解进程数
         :param process_info_file: 求解过程信息记录文件位置
@@ -446,6 +485,7 @@ class DeformSolver:
         self.process_info_file = process_info_file
         self.on_completed = on_completed
         self.required_stroke = required_stroke
+        self.tc18 = tc18
         self._running = 0
         self._lock = threading.Lock()
 
@@ -598,7 +638,9 @@ class DeformSolver:
         try:
             check_stopped()
             self._mark_started(db_key or db_path)
-            if self.required_stroke is None:
+            if self.tc18:
+                solve_db_sync(db_key or db_path, tc18=True)
+            elif self.required_stroke is None:
                 solve_db_sync(db_key or db_path)
             else:
                 solve_db_sync(db_key or db_path, required_stroke=self.required_stroke)
@@ -639,12 +681,15 @@ class DeformSolver:
         :param db_paths: 待求解的 DB 文件路径列表
         """
         progress = self._init_progress(db_paths)
-        if self.required_stroke is not None:
+        if self.tc18 or self.required_stroke is not None:
             for item in progress["db_files"]:
                 if not item.get("done"):
                     continue
                 try:
-                    validate_db_stroke(item["db_path"], self.required_stroke)
+                    if self.tc18:
+                        validate_tc18_db(item["db_path"])
+                    elif self.required_stroke is not None:
+                        validate_db_stroke(item["db_path"], self.required_stroke)
                 except Exception as exc:
                     item["done"] = False
                     item["validation_error"] = str(exc)

@@ -270,7 +270,23 @@ def _ring_contact_extractor(keyword: str) -> ParameterExtractor:
     return extract
 
 
+def _die_pair(keyword: str) -> ParameterExtractor:
+    """两模或两个工件接触面必须恢复出同一个数值"""
+    def extract(data: KeyParameterData, context: RecoveryContext) -> Decimal:
+        ids = ("2", "3") if keyword == "NDTMP" else ("1:2", "1:3")
+        values = [
+            _one_value(data.keyword_values.get((keyword, key), ()), context, f"{keyword} {key}")
+            for key in ids
+        ]
+        return _one_value(values, context, f"上下模 {keyword}")
+    return extract
+
+
 registry = ParameterRecoveryRegistry()
+registry.register("die_temperature", _die_pair("NDTMP"))
+registry.register("top_die_speed", _movctl_header)
+registry.register("shear_friction_factor", _die_pair("FRCFAC"))
+registry.register("contact_heat_transfer", _die_pair("IHTCOF"))
 registry.register("roll_tmp", _keyword_extractor("REFTMP"))
 registry.register("workpiece_temperature", _keyword_extractor("NDTMP"))
 registry.register("ring_die_temperature", _ring_die_temperature)

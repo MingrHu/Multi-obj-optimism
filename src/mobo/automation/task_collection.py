@@ -509,10 +509,38 @@ GH4169_RING_SINGLE_TASK_1 = SingleOperationTaskDefinition(
 )
 
 
+TC18_LANDING_GEAR_SINGLE_TASK_1 = SingleOperationTaskDefinition(
+    task_id="tc18-landing-gear-single-task-1",
+    name="TC18起落架支柱单工步模锻（上下模同初温）",
+    workspace=AUTO_SINGLE_DIR / "tc18_landing_gear_shared_die_v1",
+    template_key=str(KEY_FILE_DIR / "tc18_moduan_zhou" / "tc18-key.KEY"),
+    parameters=(
+        {"name": "workpiece_temperature", "object": "workpiece", "range": [875.0, 965.0]},
+        {"name": "die_temperature", "object": "both_dies", "range": [300.0, 700.0]},
+        {"name": "top_die_speed", "object": "topdie", "range": [5.0, 40.0]},
+        {"name": "shear_friction_factor", "object": "workpiece", "range": [0.2, 0.4]},
+        {"name": "contact_heat_transfer", "object": "workpiece", "range": [3.0, 7.0]},
+    ),
+    targets=(
+        TargetDefinition("peak_abs_load_z", "load", "topdie", (1,),
+                         select_component=2, in_progress=True, description="保存步上模Z向绝对载荷峰值"),
+        TargetDefinition("strain_std", "tc18_strain_std", "workpiece", (1,),
+                         description="工件全域体积加权等效应变标准差"),
+        TargetDefinition("damage_p99", "tc18_damage_p99", "workpiece", (1,),
+                         description="工件全域体积加权损伤P99"),
+        TargetDefinition("avergs_mean", "tc18_avergs_mean", "workpiece", (1,),
+                         description="工件全域体积加权avergs_均值（单位待核实）", verified=False),
+        TargetDefinition("avergs_std", "tc18_avergs_std", "workpiece", (1,),
+                         description="工件全域体积加权avergs_标准差（单位待核实）", verified=False),
+    ),
+)
+
+
 TASK_COLLECTION: Dict[str, MultiOperationTaskDefinition | SingleOperationTaskDefinition] = {
     TC4_RING_MULTI_TASK_1.task_id: TC4_RING_MULTI_TASK_1,
     RING_7075_SINGLE_TASK_1.task_id: RING_7075_SINGLE_TASK_1,
     GH4169_RING_SINGLE_TASK_1.task_id: GH4169_RING_SINGLE_TASK_1,
+    TC18_LANDING_GEAR_SINGLE_TASK_1.task_id: TC18_LANDING_GEAR_SINGLE_TASK_1,
 }
 
 
@@ -547,6 +575,7 @@ __all__ = [
     "TC4_RING_MULTI_TASK_1",
     "RING_7075_SINGLE_TASK_1",
     "GH4169_RING_SINGLE_TASK_1",
+    "TC18_LANDING_GEAR_SINGLE_TASK_1",
     "get_task_definition",
     "get_multi_operation_task_definition",
     "get_single_operation_task_definition",
