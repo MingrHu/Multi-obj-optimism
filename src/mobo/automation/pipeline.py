@@ -217,6 +217,9 @@ class ForgingTask:
 
     def run_solver(self) -> Optional[threading.Thread]:
         """阶段二：KEY→DB 转换并提交求解（异步）"""
+        if self.status != TaskStatus.DONE:
+            logger.error(f"无法准备求解：上一阶段未完成（当前状态 {self.status.name}）")
+            return None
         pending = self.prepare_db_files()
         key_paths = [k for k, _ in pending]
         db_paths = [d for _, d in pending]

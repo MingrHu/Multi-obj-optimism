@@ -9,10 +9,41 @@ marker：
 from __future__ import annotations
 
 
+import os
+
 import numpy as np
 import pytest
 
 from mobo.common.paths import KEY_FILE_DIR, MODELS_DIR, TEST_DIR
+
+
+@pytest.fixture(scope="session", autouse=True)
+def qt_session(request):
+    """让测试创建的 Qt 应用在 Python 解释器退出前释放窗口和线程池"""
+    if not any("/ui/" in item.nodeid or "test_task_editor" in item.nodeid
+               for item in request.session.items):
+        yield
+        return
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    try:
+        from PySide6.QtCore import QCoreApplication, QEvent, QThreadPool
+        from PySide6.QtWidgets import QApplication
+    except ImportError:
+        yield
+        return
+    if QApplication.instance() is not None:
+        yield
+        return
+    app = QApplication([])
+    try:
+        yield
+    finally:
+        app.closeAllWindows()
+        finished = QThreadPool.globalInstance().waitForDone(10000)
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        app.processEvents()
+        app.shutdown()
+        assert finished, "Qt 测试线程池未退出"
 
 
 @pytest.fixture

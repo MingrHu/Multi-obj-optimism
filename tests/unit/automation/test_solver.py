@@ -109,13 +109,12 @@ def test_solve_db_sync_accepts_deform_normal_end_markers(
 
     def fake_popen(*args, **kwargs):
         popen_kwargs.update(kwargs)
+        (tmp_path / "sample.LOG").write_text(normal_marker + "\n", encoding="utf-8")
+        (tmp_path / "sample.MSG").write_text("Step number is 1\n" if has_output else "")
         return _Process()
 
     monkeypatch.setattr(solver.subprocess, "Popen", fake_popen)
     db_path = tmp_path / "sample.DB"
-    (tmp_path / "sample.LOG").write_text(normal_marker + "\n", encoding="utf-8")
-    (tmp_path / "sample.MSG").write_text("Step number is 1\n" if has_output else "")
-
     if not has_output:
         with pytest.raises(RuntimeError, match="未产生求解消息"):
             solver.solve_db_sync(str(db_path))
@@ -493,3 +492,42 @@ def test_old_or_invalid_motion_profile_is_rejected(monkeypatch, old, new):
     monkeypatch.setattr(solver, "db_to_key", lambda db, key: Path(key).write_text(data))
     with pytest.raises(RuntimeError, match="未完成目标行程"):
         solver.validate_db_stroke("sample.DB", ("3", 1, 14.5001))
+
+
+@pytest.mark.parametrize("extra", ["", "******* ERROR *******\nInconsistent Step No.!\n",
+                                    "abnormal stop\n", "FATAL ERROR\n"])
+def test_solver_rejects_stale_or_failed_output(tmp_path, extra):
+    log = tmp_path / "sample.LOG"
+    msg = tmp_path / "sample.MSG"
+    msg.write_bytes(b"steps")
+    old = b"NORMAL STOP\n"
+    end = "Simulation Module Indicates End of Simulation"
+    log.write_bytes(old + ((extra + end).encode() if extra else b""))
+    with pytest.raises(RuntimeError, match="未正常结束"):
+        solver._check_solver_output(log, msg, old, None, False)
+    log.write_bytes(old + b"32bit simulation\n0 errors\nNORMAL STOP")
+    solver._check_solver_output(log, msg, old, None, True)
+    with pytest.raises(RuntimeError, match="求解消息"):
+        solver._check_solver_output(log, msg, old, solver._output_stamp(msg), True)
+
+
+@pytest.mark.parametrize("stage", ["solver", "post"])
+def test_batch_reports_failure_and_keeps_valid_results(tmp_path, monkeypatch, stage):
+    def fail(path):
+        if path == "bad.DB":
+            raise RuntimeError("bad case")
+
+    monkeypatch.setattr(solver.time, "sleep", lambda _: None)
+    monkeypatch.setattr(solver, "solve_db_sync", fail if stage == "solver" else lambda _: None)
+    batch = solver.DeformSolver(2, str(tmp_path / "batch.json"), fail if stage == "post" else None)
+    with pytest.raises(RuntimeError, match="bad.DB"):
+        batch.run_all(["bad.DB", "good.DB"])
+    state = batch._load_progress()
+    assert state["status"] == "failed" and state["errors"] == {"bad.DB": "bad case"}
+    assert state["completed"] == (1 if stage == "solver" else 2)
+    monkeypatch.setattr(solver, "solve_db_sync", lambda _: None)
+    batch.on_completed = lambda _: None
+    batch.run_all(["bad.DB", "good.DB"])
+    assert batch._load_progress()["completed"] == 2
+    with pytest.raises(ValueError, match="并行"):
+        solver.DeformSolver(0)

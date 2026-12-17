@@ -9,6 +9,8 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
+from mobo.common.ring_control import rigid_die_temperatures
+
 
 @dataclass(frozen=True)
 class MovctlBlock:
@@ -251,13 +253,18 @@ def _profile_upper_speed(data: KeyParameterData, context: RecoveryContext) -> De
 
 
 def _ring_die_temperature(data: KeyParameterData, context: RecoveryContext) -> Decimal:
+    keyword = "NDTMP"
+    if not any(("NDTMP", obj) in data.keyword_values for obj in ("2", "3", "4", "5")):
+        with context.key_path.open(encoding="utf-8") as stream:
+            if rigid_die_temperatures(stream):
+                keyword = "REFTMP"
     values: list[Decimal] = []
     for object_id in ("2", "3", "4", "5"):
         values.append(_one_value(
-            data.keyword_values.get(("NDTMP", object_id), ()), context,
-            f"对象 {object_id} 的 NDTMP",
+            data.keyword_values.get((keyword, object_id), ()), context,
+            f"对象 {object_id} 的 {keyword}",
         ))
-    return _one_value(values, context, "对象 2～5 的 NDTMP")
+    return _one_value(values, context, f"对象 2～5 的 {keyword}")
 
 
 def _ring_contact_extractor(keyword: str) -> ParameterExtractor:

@@ -8,7 +8,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from mobo.common.ring_control import (
     MAIN_STROKE, STOP_STROKE, TRAPEZOID_STROKE, RECOVERY_SPEED_RATIO,
-    RECOVERY_RAMP_DISTANCE, RECOVERY_END_DISTANCE,
+    RECOVERY_RAMP_DISTANCE, RECOVERY_END_DISTANCE, rigid_die_temperatures,
 )
 
 from .base import LineReplacement, ParameterBinding
@@ -70,13 +70,19 @@ def replace_object_temperature(
 def replace_ring_die_temperature(
     lines: Sequence[str], bindings: Sequence[ParameterBinding]
 ) -> list[str]:
-    """用一个采样值同步设置对象 2～5 的实际初始节点温度。"""
+    """用一个采样值同步设置对象 2～5 的节点初温或无网格刚体恒温。"""
     result = list(lines)
     binding = next(
         (item for item in bindings if item.name == "ring_die_temperature"),
         None,
     )
     if binding is None:
+        return result
+    indices = rigid_die_temperatures(lines)
+    if indices:
+        value = format_deform_float(str(_finite_value(binding.value)))
+        for index in indices:
+            result[index] = _replace_token(lines[index], 2, value)
         return result
     return _replace_nodal_temperature(result, ("2", "3", "4", "5"), binding.value)
 
@@ -124,6 +130,33 @@ def _replace_nodal_temperature(
     return rendered
 
 
+def _check_tc18_template(lines: Sequence[str]) -> None:
+    """在生成样本前核对用户子程序与合模控制 防止误用普通模锻模板或终态文件"""
+    records = {}
+    required = {"USRSUB", "UENAME", "MDSOBJ", "STROKE"}
+    for i, line in enumerate(lines):
+        if not line.lstrip().startswith(("USRSUB", "UENAME", "MDSOBJ", "STROKE")):
+            continue
+        tokens = line.split()
+        name = tokens[0]
+        if name not in required:
+            continue
+        obj = "1" if name in {"USRSUB", "UENAME"} else "2"
+        if tokens[1:2] != [obj]:
+            continue
+        if name in records:
+            raise ValueError(f"TC18 模板中 {name} 记录重复")
+        records[name] = tokens[2:]
+        if name == "UENAME" and (i + 4 >= len(lines) or lines[i + 3].strip() != "avergs_"):
+            raise ValueError("TC18 用户变量第 3 列应为 avergs_")
+    if records.get("USRSUB") != ["1"] or records.get("UENAME") != ["4"]:
+        raise ValueError("TC18 模板需要 USRSUB 1 1 和 UENAME 1 4")
+    if list(map(float, records.get("MDSOBJ", []))) != [3, 3, 2]:
+        raise ValueError("TC18 模板要求上下模参考点 Z 向间距达到 2 mm 时停止")
+    if list(map(float, records.get("STROKE", []))) != [0, 0, 0]:
+        raise ValueError("TC18 要求上模初始 STROKE 为零")
+
+
 def replace_tc18_parameters(
     lines: Sequence[str], bindings: Sequence[ParameterBinding],
 ) -> list[str]:
@@ -144,6 +177,7 @@ def replace_tc18_parameters(
             raise ValueError(f"TC18 {b.name} 要求对象 {obj} 且取值在 [{low}, {high}]")
         values[b.name] = format_deform_float(b.value)
 
+    _check_tc18_template(lines)
     # 坯料初温由共享的 workpiece_temperature 替换器写入
     fields = {("MOVCTL", "2"): ("top_die_speed", ("1", "0", "0", "0", "1"))}
     for die in ("2", "3"):
@@ -254,11 +288,7 @@ def replace_movctl_profile_peak_speed(
     return result
 
 
-def _retime_ring_feed(lines: Sequence[str], binding: ParameterBinding) -> list[str]:
-    """兼容旧五点与六点输入 生成无末端补进的四点单梯形"""
-    magnitude = _finite_value(binding.value)
-    if magnitude <= 0:
-        raise ValueError("芯辊峰值速度必须为正数，才能完成目标行程")
+def _ring_feed_controls(lines: Sequence[str], binding: ParameterBinding):
     controls: dict[str, list[tuple[int, list[str]]]] = {
         name: [] for name in ("PDIE", "SMAX", "TMAX", "NSTEP", "MOVCTL", "STROKE")
     }
@@ -279,7 +309,10 @@ def _retime_ring_feed(lines: Sequence[str], binding: ParameterBinding) -> list[s
     if (stroke_limit not in ([0.0, MAIN_STROKE, 0.0], [0.0, STOP_STROKE, 0.0])
             or initial_stroke != [0.0, 0.0, 0.0]):
         raise ValueError("等行程进给要求Y向SMAX为14.5或14.5001 mm且初始STROKE为零")
-    profile_index, header = controls["MOVCTL"][0]
+    return controls, stroke_index, stroke_limit
+
+
+def _ring_feed_points(lines: Sequence[str], profile_index: int, header: list[str], stroke_limit: list[float]):
     if (len(header) != 8 or header[2:4] != ["1", "2"]
             or [float(value) for value in header[4:7]] != [0.0, 1.0, 0.0]
             or header[-1] not in {"4", "5", "6"}):
@@ -304,7 +337,18 @@ def _retime_ring_feed(lines: Sequence[str], binding: ParameterBinding) -> list[s
                 or not math.isclose((times[4] - times[3]) * speeds[1], RECOVERY_RAMP_DISTANCE, rel_tol=1e-7)
                 or not math.isclose((times[5] - times[3]) * speeds[1], RECOVERY_END_DISTANCE, rel_tol=1e-7)):
             raise ValueError("六点曲线必须符合严格行程补进控制定义")
+    return rows, points, times, speeds
 
+
+def _retime_ring_feed(lines: Sequence[str], binding: ParameterBinding) -> list[str]:
+    """兼容旧五点与六点输入 生成无末端补进的四点单梯形"""
+    magnitude = _finite_value(binding.value)
+    if magnitude <= 0:
+        raise ValueError("芯辊峰值速度必须为正数，才能完成目标行程")
+    controls, stroke_index, stroke_limit = _ring_feed_controls(lines, binding)
+    profile_index, header = controls["MOVCTL"][0]
+    rows, points, times, speeds = _ring_feed_points(lines, profile_index, header, stroke_limit)
+    count = len(rows)
     area = sum((left[1] + right[1]) * (right[0] - left[0]) / 2
                for left, right in zip(points[:4], points[1:4], strict=False))
     if not math.isfinite(area) or area <= 0:

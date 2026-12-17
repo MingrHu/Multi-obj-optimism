@@ -92,7 +92,8 @@
     "MOBO_DEF_ARM_CTL",
     "MOBO_DEF_PRE_64",
     "MOBO_DNN_MAX_WORKERS",
-    "MOBO_PROJECT_DIR"
+    "MOBO_PROJECT_DIR",
+    "MOBO_TC18_DEF_ARM_CTL"
   ],
   "modules": [
     "__init__.py",

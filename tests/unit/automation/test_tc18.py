@@ -29,6 +29,12 @@ IHTCOF 1 2 0 5
 IHTCOF 1 3 0 5
 MDSOBJ 2 3 3 2
 USRSUB 1 1
+STROKE 2 0 0 0
+UENAME 1 4
+DislocationD_
+Volfraofrec_
+avergs_
+denoflagb_
 """
 FINAL = """MDSOBJ 2 3 3 2
 REFPOS 2 1 0 0 5.92296
@@ -106,6 +112,11 @@ def test_task_round_trip(tmp_path, monkeypatch):
         INITIAL.replace("IHTCOF 1 2 0", "IHTCOF 1 2 1"),
         INITIAL.replace("FRCFAC 1 3 1 0", "FRCFAC 1 3 2 0"),
         INITIAL + "NDTMP 2 0 800\n",
+        INITIAL.replace("USRSUB 1 1", "USRSUB 1 0"),
+        INITIAL.replace("avergs_", "other"),
+        INITIAL.replace("STROKE 2 0 0 0", "STROKE 2 0 0 17.59426"),
+        INITIAL.replace("MDSOBJ 2 3 3 2", "MDSOBJ 2 3 3 1"),
+        INITIAL + "USRSUB 1 1\n",
     ],
 )
 def test_bad_template(bad):
@@ -147,9 +158,11 @@ def test_terminal_and_peak(tmp_path, monkeypatch):
 def test_engine_isolation(tmp_path, monkeypatch):
     controller = tmp_path / "DEF_ARM_CTL.COM"
     controller.touch()
+    (tmp_path / "DEF_ARM.COM").touch()
     engine = tmp_path / "DEF_SIM.EXE"
     engine.write_bytes(b"normal")
-    monkeypatch.setattr(solver.shutil, "which", lambda _: str(controller))
+    monkeypatch.setenv("MOBO_TC18_DEF_ARM_CTL", str(controller))
+    monkeypatch.setattr(solver.shutil, "which", lambda name: name if name == str(controller) else None)
     with pytest.raises(RuntimeError, match="SHA256"):
         solver.tc18_controller(str(tmp_path))
     monkeypatch.setattr(solver, "TC18_ENGINE_SHA256", sha256(b"normal").hexdigest())

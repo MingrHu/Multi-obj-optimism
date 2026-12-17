@@ -299,17 +299,21 @@ TC18_ENGINE_SHA256 = "400eeff328a55e326abe981259d1eb545a19715612e968b3dfd7cb7e05
 
 def tc18_controller(work_dir: str) -> str:
     """V11 的用户引擎须与专用控制程序同目录  不覆盖系统安装。"""
-    controller = shutil.which(DEF_ARM_CTL)
+    configured = os.environ.get("MOBO_TC18_DEF_ARM_CTL", DEF_ARM_CTL)
+    controller = shutil.which(configured)
     if not controller:
         raise FileNotFoundError("TC18 找不到 DEFORM 控制程序")
-    engine = Path(controller).resolve().with_name("DEF_SIM.EXE")
+    directory = Path(controller).resolve().parent
+    if Path(controller).name.upper() != "DEF_ARM_CTL.COM" or not (directory / "DEF_ARM.COM").is_file():
+        raise FileNotFoundError("TC18 需要同目录的 DEF_ARM_CTL.COM 和 DEF_ARM.COM")
+    engine = directory / "DEF_SIM.EXE"
     if (Path(work_dir) / "64bit.DAT").exists():
         raise RuntimeError("TC18 工作目录存在 64bit.DAT，请使用独立工作区")
     with engine.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     if digest != TC18_ENGINE_SHA256:
-        raise RuntimeError(f"TC18 二次开发求解器不匹配，请核实 MOBO_DEF_ARM_CTL 同目录的 {engine}，SHA256={digest}")
-    logger.info(f"TC18 使用 {engine} SHA256={digest}")
+        raise RuntimeError(f"TC18 二次开发求解器不匹配，请核实 TC18 控制器同目录的 {engine}，SHA256={digest}")
+    logger.info(f"TC18 启动前校验 {engine} SHA256={digest}")
     return str(Path(controller).resolve())
 
 
@@ -328,6 +332,40 @@ def solve_db_sync(db_path: str, *, required_stroke: tuple[str, int, float] | Non
         _solve_db_sync_unlocked(db_path, required_stroke=required_stroke, tc18=tc18)
 
 
+_FATAL_LOG = re.compile(
+    r"\b(?:ABNORMAL\s+STOP|FATAL\s+ERROR|INCONSISTENT\s+STEP\s+NO)\b"
+    r"|\*{2,}\s*ERROR\s*\*{2,}|^\s*ERROR(?:\s*:|\s*$)", re.I | re.M,
+)
+
+
+def _output_stamp(path: Path) -> tuple[int, int] | None:
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return stat.st_mtime_ns, stat.st_size
+
+
+def _check_solver_output(log: Path, message: Path, old_log: bytes,
+                         old_message: tuple[int, int] | None, tc18: bool) -> None:
+    """续跑只接受本轮新增的完成标志 错误记录优先于结束提示"""
+    if not log.is_file():
+        raise RuntimeError(f"DEFORM 未生成求解日志: {log}")
+    text = log.read_bytes().removeprefix(old_log).decode("utf-8", errors="ignore")
+    failure = _FATAL_LOG.search(text)
+    if failure:
+        raise RuntimeError(f"DEFORM 求解未正常结束 {failure.group().strip()}: {log}")
+    if tc18 and re.search(r"\bERROR\b", text, re.I):
+        raise RuntimeError(f"TC18 运行日志包含 ERROR: {log}")
+    if tc18 and "32bit simulation" not in text.lower():
+        raise RuntimeError(f"TC18 未确认 32 位求解: {log}")
+    if not re.search(r"\bNORMAL STOP\b|Simulation Module Indicates End of Simulation", text, re.I):
+        raise RuntimeError(f"DEFORM 求解未正常结束或日志未更新，请检查: {log}")
+    stamp = _output_stamp(message)
+    if not stamp or not stamp[1] or stamp == old_message:
+        raise RuntimeError(f"DEFORM 未产生求解消息，不能判定模拟完成: {message}")
+
+
 def _solve_db_sync_unlocked(db_path: str, *, required_stroke=None, tc18: bool = False) -> None:
     """同步求解单个 DB，并以进程返回码和 LOG 的 NORMAL STOP 判定成功。"""
     work_dir = os.path.dirname(os.path.abspath(db_path))
@@ -341,6 +379,10 @@ def _solve_db_sync_unlocked(db_path: str, *, required_stroke=None, tc18: bool = 
     if any(os.path.exists(os.path.join(work_dir, name)) for name in ("FOR003", "FOR003.LOCK", ".mobo_interrupted", "DEFORM_RUNNING_JOB_STATUS.TXT")):
         if not recover_interrupted_db(db_path):
             raise RuntimeError("中断数据库无法恢复，请从原始 KEY 重新生成 DB")
+    log = Path(work_dir) / (stem + ".LOG")
+    message = Path(work_dir) / (stem + ".MSG")
+    old_log = log.read_bytes() if log.is_file() else b""
+    old_message = _output_stamp(message)
     process = subprocess.Popen(
         controller,
         stdin=subprocess.PIPE,
@@ -368,26 +410,48 @@ def _solve_db_sync_unlocked(db_path: str, *, required_stroke=None, tc18: bool = 
     check_stopped()
     if return_code:
         raise RuntimeError(f"DEFORM 求解器退出码为 {return_code}")
-    log_path = os.path.join(work_dir, stem + ".LOG")
-    if not os.path.exists(log_path):
-        raise RuntimeError(f"DEFORM 未生成求解日志: {log_path}")
-    with open(log_path, "r", encoding="utf-8", errors="ignore") as f:
-        log_text = f.read()
-    if tc18 and ("32bit simulation" not in log_text or "ERROR" in log_text.upper()):
-        raise RuntimeError(f"TC18 未确认 32 位求解或日志包含错误: {log_path}")
-    normal_markers = (
-        "NORMAL STOP",
-        "Simulation Module Indicates End of Simulation",
-    )
-    if not any(marker in log_text for marker in normal_markers) or "ABNORMAL STOP" in log_text:
-        raise RuntimeError(f"DEFORM 求解未正常结束，请检查: {log_path}")
-    message_path = os.path.join(work_dir, stem + ".MSG")
-    if not os.path.isfile(message_path) or os.path.getsize(message_path) == 0:
-        raise RuntimeError(f"DEFORM 未产生求解消息，不能判定模拟完成: {message_path}")
+    _check_solver_output(log, message, old_log, old_message, tc18)
     if tc18:
         validate_tc18_db(db_path)
     if required_stroke is not None:
         validate_db_stroke(db_path, required_stroke)
+
+
+def _read_stroke_controls(key_path: str, object_id: str):
+    records: dict[str, list[list[str]]] = {
+        name: [] for name in ("STROKE", "SMAX", "PDIE", "TNOW", "TMAX", "NSTEP", "MOVCTL")
+    }
+    profile_rows: list[str] = []
+    with open(key_path, encoding="utf-8") as stream:
+        for line in stream:
+            tokens = line.split()
+            if not tokens or tokens[0] not in records:
+                continue
+            if tokens[0] in {"STROKE", "MOVCTL"} and tokens[1:2] != [object_id]:
+                continue
+            records[tokens[0]].append(tokens)
+            if tokens[0] == "MOVCTL" and tokens[-1] == "4":
+                profile_rows = [next(stream, "") for _ in range(4)]
+    return records, profile_rows
+
+
+def _check_terminal_trapezoid(header: list[str], profile_rows: list[str], time_limit: float) -> None:
+    # SMAX相同也不能复用旧六点补进结果 校验本版本单梯形与保护时间
+    if (len(header) != 8 or header[2:4] != ["1", "2"] or header[-1] != "4"
+            or [float(token) for token in header[4:7]] != [0.0, 1.0, 0.0]
+            or len(profile_rows) != 4 or any(len(row.split()) != 2 for row in profile_rows)):
+        raise ValueError("DB运动曲线不是当前四点单梯形 请使用新工作区重新计算")
+    points = [[float(token) for token in row.split()] for row in profile_rows]
+    if (not all(math.isfinite(value) for point in points for value in point)
+            or points[0] != [0.0, 0.0] or points[1][1] <= 0
+            or points[1][1] != points[2][1] or points[3][1] != 0
+            or any(b[0] <= a[0] for a, b in zip(points, points[1:], strict=False))):
+        raise ValueError("DB单梯形时间或速度记录无效")
+    area = sum((a[1] + b[1]) * (b[0] - a[0]) / 2
+               for a, b in zip(points, points[1:], strict=False))
+    if (not math.isclose(area, TRAPEZOID_STROKE, rel_tol=1e-9)
+            or not math.isclose(time_limit, points[-1][0], rel_tol=1e-9)):
+        raise ValueError("DB单梯形面积或TMAX与当前任务不一致")
 
 
 def validate_db_stroke(db_path: str, required_stroke: tuple[str, int, float]) -> None:
@@ -398,20 +462,7 @@ def validate_db_stroke(db_path: str, required_stroke: tuple[str, int, float]) ->
     with tempfile.TemporaryDirectory(prefix="mobo_stroke_") as directory:
         key_path = os.path.join(directory, "terminal.KEY")
         db_to_key(db_path, key_path)
-        records: dict[str, list[list[str]]] = {
-            name: [] for name in ("STROKE", "SMAX", "PDIE", "TNOW", "TMAX", "NSTEP", "MOVCTL")
-        }
-        profile_rows: list[str] = []
-        with open(key_path, encoding="utf-8") as stream:
-            for line in stream:
-                tokens = line.split()
-                if not tokens or tokens[0] not in records:
-                    continue
-                if tokens[0] in {"STROKE", "MOVCTL"} and tokens[1:2] != [object_id]:
-                    continue
-                records[tokens[0]].append(tokens)
-                if tokens[0] == "MOVCTL" and tokens[-1] == "4":
-                    profile_rows = [next(stream, "") for _ in range(4)]
+        records, profile_rows = _read_stroke_controls(key_path, object_id)
         try:
             if any(len(items) != 1 for items in records.values()):
                 raise ValueError("缺失或重复的终态行程/停止控制记录")
@@ -425,23 +476,7 @@ def validate_db_stroke(db_path: str, required_stroke: tuple[str, int, float]) ->
             now = float(fields["TNOW"][1])
             time_limit = float(fields["TMAX"][1])
             steps_left = int(fields["NSTEP"][1])
-            # SMAX相同也不能复用旧六点补进结果 校验本版本单梯形与保护时间
-            header = fields["MOVCTL"]
-            if (len(header) != 8 or header[2:4] != ["1", "2"] or header[-1] != "4"
-                    or [float(token) for token in header[4:7]] != [0.0, 1.0, 0.0]
-                    or len(profile_rows) != 4 or any(len(row.split()) != 2 for row in profile_rows)):
-                raise ValueError("DB运动曲线不是当前四点单梯形 请使用新工作区重新计算")
-            points = [[float(token) for token in row.split()] for row in profile_rows]
-            if (not all(math.isfinite(value) for point in points for value in point)
-                    or points[0] != [0.0, 0.0] or points[1][1] <= 0
-                    or points[1][1] != points[2][1] or points[3][1] != 0
-                    or any(b[0] <= a[0] for a, b in zip(points, points[1:], strict=False))):
-                raise ValueError("DB单梯形时间或速度记录无效")
-            area = sum((a[1] + b[1]) * (b[0] - a[0]) / 2
-                       for a, b in zip(points, points[1:], strict=False))
-            if (not math.isclose(area, TRAPEZOID_STROKE, rel_tol=1e-9)
-                    or not math.isclose(time_limit, points[-1][0], rel_tol=1e-9)):
-                raise ValueError("DB单梯形面积或TMAX与当前任务不一致")
+            _check_terminal_trapezoid(fields["MOVCTL"], profile_rows, time_limit)
             if not math.isfinite(value) or not target <= value <= target + 0.01:
                 raise ValueError(f"实际正向STROKE={value} mm 要求[{target}, {target + 0.01}] mm")
             if limits != expected or fields["PDIE"][1:2] != [object_id]:
@@ -481,6 +516,9 @@ class DeformSolver:
         :param max_parallel: 最大并行求解进程数
         :param process_info_file: 求解过程信息记录文件位置
         """
+        if max_parallel <= 0:
+            raise ValueError("最大并行数必须为正数")
+        self._failures: dict[str, str] = {}
         self.max_parallel = max_parallel
         self.process_info_file = process_info_file
         self.on_completed = on_completed
@@ -647,12 +685,9 @@ class DeformSolver:
             logger.info(f"当前任务计算完成！请查看 {db_path} 结果")
             self._mark_done(db_key or db_path)
             if self.on_completed is not None:
-                try:
-                    self.on_completed(db_key or db_path)
-                except Exception as exc:
-                    logger.error(f"完成后处理失败: {exc}")
+                self.on_completed(db_key or db_path)
         except Exception as exc:
-            logger.error(f"求解进程出错: {exc}")
+            self._record_failure(db_key or db_path, exc)
         finally:
             with self._lock:
                 self._running -= 1
@@ -670,17 +705,28 @@ class DeformSolver:
             with batch_scope(control):
                 self._solve_one(db_path, work_dir, db_key)
         thread = threading.Thread(target=worker, daemon=True)
-        thread.start()
+        try:
+            thread.start()
+        except Exception as exc:
+            self._record_failure(db_key or db_path, exc)
+            with self._lock:
+                self._running -= 1
 
-    def run_all(self, db_paths: List[str]) -> None:
-        """按最大并行数调度求解全部 DB 文件，直至全部完成。
+    def _record_failure(self, path: str, exc: Exception) -> None:
+        with self._lock:
+            self._failures[path] = str(exc)
+        logger.error(f"求解或后处理失败 {path}: {exc}")
 
-        据进度文件跳过已完成的 DB（支持任务被中断后仅凭进度文件续跑），
-        并在每个 DB 求解完成时把进度落盘。
+    def _raise_failures(self) -> None:
+        if not self._failures:
+            return
+        progress = self._load_progress()
+        progress.update(status="failed", errors=self._failures)
+        self._save_progress(progress)
+        first = next(iter(self._failures))
+        raise RuntimeError(f"{len(self._failures)} 个工况失败，首个为 {first}: {self._failures[first]}")
 
-        :param db_paths: 待求解的 DB 文件路径列表
-        """
-        progress = self._init_progress(db_paths)
+    def _revalidate_completed(self, progress: dict) -> None:
         if self.tc18 or self.required_stroke is not None:
             for item in progress["db_files"]:
                 if not item.get("done"):
@@ -696,6 +742,18 @@ class DeformSolver:
                     progress["completed"] = sum(bool(row.get("done")) for row in progress["db_files"])
                     self._save_progress(progress)
                     raise
+
+    def run_all(self, db_paths: List[str]) -> None:
+        """按最大并行数调度求解全部 DB 文件，直至全部完成。
+
+        据进度文件跳过已完成的 DB（支持任务被中断后仅凭进度文件续跑），
+        并在每个 DB 求解完成时把进度落盘。
+
+        :param db_paths: 待求解的 DB 文件路径列表
+        """
+        self._failures.clear()
+        progress = self._init_progress(db_paths)
+        self._revalidate_completed(progress)
         if self.on_completed is not None:
             completed = {
                 item["db_path"] for item in self._load_progress().get("db_files", [])
@@ -706,7 +764,7 @@ class DeformSolver:
                     try:
                         self.on_completed(db_path)
                     except Exception as exc:
-                        logger.error(f"已完成 DB 后处理失败: {exc}")
+                        self._record_failure(db_path, exc)
         pending = self.pending_db_files(db_paths)
 
         task_queue: Queue = Queue()
@@ -728,7 +786,7 @@ class DeformSolver:
             if task_queue.qsize() == 0 and self.running == 0:
                 break
             if task_queue.qsize() == 0:
-                control.event.wait(0.2) if control is not None else time.sleep(60)
+                control.event.wait(0.2) if control is not None else time.sleep(0.2)
                 continue
 
             file_num, db_path = task_queue.get()
@@ -740,6 +798,7 @@ class DeformSolver:
             logger.info(f"开始计算第 {file_num} 个，结果 DB 将保存至 {work_dir}")
             # 防止过快提交导致计数尚未更新
             control.event.wait(5) if control is not None else time.sleep(5)
+        self._raise_failures()
 
 
 __all__ = [

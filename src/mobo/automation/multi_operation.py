@@ -539,6 +539,35 @@ class MultiOperationTask:
         if not self.dry_run:
             run_key_actions(action_path)
 
+    def _prepare_following(self, sample_index: int, operation_index: int,
+                           operation_dir: str, db_path: str) -> None:
+        sample_state = self.state["samples"][str(sample_index)]
+        previous_state = sample_state["operations"][str(operation_index - 1)]
+        previous_dir = self._operation_dir(sample_index, operation_index - 1)
+        previous_terminal = str(
+            previous_state.get("terminal_key")
+            or os.path.join(previous_dir, "terminal.KEY")
+        )
+        previous_db_candidates = [
+            str(previous_state.get("checkpoint") or ""),
+            str(previous_state.get("db_path") or ""),
+            os.path.join(previous_dir, "checkpoint.DB"),
+            os.path.join(previous_dir, "result.DB"),
+        ]
+        previous_db = next(
+            (path for path in previous_db_candidates
+             if path and os.path.isfile(path)),
+            "",
+        )
+        if not previous_db:
+            raise FileNotFoundError(
+                f"工步 {operation_index} 缺少前一工步 DB"
+            )
+        shutil.copy2(previous_db, db_path)
+        # 执行换模逻辑 生成新的工步 DB
+        self._prepare_transition(sample_index, operation_index, operation_dir,
+                                 db_path, previous_terminal)
+
     def _run_sample(self, sample_index: int) -> None:
         """多工步核心处理函数逻辑"""
         sample_dir = os.path.join(self.work_dir, str(sample_index))
@@ -588,31 +617,7 @@ class MultiOperationTask:
                     if operation_index == 1:
                         self._prepare_first(sample_index, db_path)
                     else:
-                        previous_state = sample_state["operations"][str(operation_index - 1)]
-                        previous_dir = self._operation_dir(sample_index, operation_index - 1)
-                        previous_terminal = str(
-                            previous_state.get("terminal_key")
-                            or os.path.join(previous_dir, "terminal.KEY")
-                        )
-                        previous_db_candidates = [
-                            str(previous_state.get("checkpoint") or ""),
-                            str(previous_state.get("db_path") or ""),
-                            os.path.join(previous_dir, "checkpoint.DB"),
-                            os.path.join(previous_dir, "result.DB"),
-                        ]
-                        previous_db = next(
-                            (path for path in previous_db_candidates
-                             if path and os.path.isfile(path)),
-                            "",
-                        )
-                        if not previous_db:
-                            raise FileNotFoundError(
-                                f"工步 {operation_index} 缺少前一工步 DB"
-                            )
-                        shutil.copy2(previous_db, db_path)
-                        # 执行换模逻辑 生成新的工步 DB
-                        self._prepare_transition(sample_index, operation_index, operation_dir,
-                                                 db_path, previous_terminal)
+                        self._prepare_following(sample_index, operation_index, operation_dir, db_path)
                     self._set_operation(sample_index, operation_index, phase="prepared")
                 if not os.path.exists(db_path):
                     raise FileNotFoundError(

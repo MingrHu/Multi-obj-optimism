@@ -9,31 +9,35 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from datetime import datetime
+from pathlib import Path
 from typing import Any, List, Sequence
 
 from mobo.common.logging import logger
 from mobo.extraction.tc18 import TARGETS as TC18_TARGETS, terminal_metrics
 from .config import DeformConfig
 from .dataset_format import format_dataset_row
+from .execution_control import BatchStopped
 from .keyfile import derive_output_path, read_key_frames
 from .solver import db_to_key, query_db_steps, validate_db_stroke
 
 
 def _export_key(db_file: str, key_file: str, step: str) -> str:
     """导出一个确定存在的 DB 结果步，并拒绝静默产生空文件。"""
-    if os.path.isfile(key_file) and os.path.getsize(key_file) > 0:
+    target = Path(key_file)
+    db = Path(db_file)
+    if (target.is_file() and target.stat().st_size and db.is_file()
+            and target.stat().st_mtime_ns >= db.stat().st_mtime_ns):
         return key_file
-    db_to_key(db_file, key_file, step)
-    if not os.path.isfile(key_file) or os.path.getsize(key_file) == 0:
-        label = "终态" if step == "" else f"第 {step} 步"
-        db_size = os.path.getsize(db_file) if os.path.isfile(db_file) else -1
-        key_size = os.path.getsize(key_file) if os.path.isfile(key_file) else -1
-        logger.error(
-            f"DEFORM KEY 导出失败: db={db_file}, db_size={db_size}, step={step or 'latest'}, "
-            f"key={key_file}, key_size={key_size}; 前处理器原始输出见 deform_operation.log"
-        )
-        raise FileNotFoundError(f"DEFORM 未导出{label} KEY: {key_file}")
+    # 隔离导出失败时的残缺文件 不把旧 KEY 当成本次输出
+    with tempfile.TemporaryDirectory(dir=target.parent) as scratch:
+        candidate = Path(scratch) / target.name
+        db_to_key(db_file, str(candidate), step)
+        if not candidate.is_file() or not candidate.stat().st_size:
+            label = "终态" if step == "" else f"第 {step} 步"
+            raise FileNotFoundError(f"DEFORM 未导出{label} KEY: {key_file}，DB={db_file}")
+        os.replace(candidate, target)
     return key_file
 
 
@@ -168,31 +172,25 @@ def extract_dataset(
     timestamp = datetime.now().strftime("%Y-%m-%d %H_%M_%S")
     out_path = os.path.join(result_dir, f"{timestamp}_result.txt")
 
-    # 每行 = 工艺参数列 + 目标列（制表符分隔，无行号列、无表头），
-    # 与 surrogate.load_and_preprocess_data 的 (sep='\t', header=None) 读取约定对齐
-    with open(out_path, "w", encoding="utf-8") as f:
-        for i, db_file in enumerate(db_files):
-            logger.info(f"当前提取的文件为：{db_file}")
-            if required_stroke is not None:
-                validate_db_stroke(db_file, required_stroke)
-            try:
+    # 无行号的数据集缺行会破坏样本对应关系 全部成功后才发布
+    if len(param_table) != len(db_files) + 2:
+        raise ValueError("参数表样本数与 DB 数量不一致")
+    with tempfile.TemporaryDirectory(dir=result_dir) as scratch:
+        pending = Path(scratch) / "result.txt"
+        with pending.open("w", encoding="utf-8") as stream:
+            for i, db_file in enumerate(db_files):
                 sample_index = sample_indices[i] if sample_indices is not None else i
-                step_dir = os.path.join(key_export_dir, str(sample_index))
-                # 样本工艺参数（param_table 前两行为表头，样本从第 2 行起）
-                row: List[Any] = list(param_table[i + 2])
-                row.extend(_extract_values(
-                    db_file, step_dir, target_table, in_progress
-                ))
-                line = "\t".join(format_dataset_row(row)) + "\n"
-                logger.info(line)
-                # 追加
-                f.write(line)
-                f.flush()
-            except Exception as e:
-                logger.error(f"数据提取失败！！！:{str(e)}")
-                continue
-
-
+                if required_stroke is not None:
+                    validate_db_stroke(db_file, required_stroke)
+                try:
+                    row = extract_dataset_row(db_file, sample_index, key_export_dir,
+                                              param_table[i + 2], target_table, in_progress)
+                    stream.write("\t".join(format_dataset_row(row)) + "\n")
+                except BatchStopped:
+                    raise
+                except Exception as exc:
+                    raise RuntimeError(f"样本 {sample_index} 数据提取失败 {db_file}: {exc}") from exc
+        os.replace(pending, out_path)
     return out_path
 
 

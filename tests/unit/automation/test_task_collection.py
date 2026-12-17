@@ -151,7 +151,8 @@ def test_real_7075_template_has_grain_and_generates_parameterized_key(tmp_path):
     assert "REFTMP       1    3.2000000000E+002" not in rendered
     assert "NDTMP        1       0    3.2000000000E+002" in rendered
     for object_id in (2, 3, 4, 5):
-        assert f"NDTMP        {object_id}       0    1.5000000000E+002" in rendered
+        assert f"REFTMP       {object_id}    1.5000000000E+002" in rendered
+        assert f"NDTMP        {object_id} " not in rendered
     assert (
         "MOVCTL       3       1       0    0.0000000000E+000    "
         "1.0000000000E+000    0.0000000000E+000    2.0000000000E-001"
@@ -312,3 +313,23 @@ def test_real_tc4_templates_can_generate_one_parameterized_sample(monkeypatch, t
         "MOVCTL       3       1       0    0.0000000000E+000    "
         "1.0000000000E+000    0.0000000000E+000    2.2000000000E+000"
     ) in stage3
+
+
+def test_rigid_die_temperature_roundtrip_and_invalid_inputs(tmp_path):
+    from mobo.replacement.base import ParameterBinding
+    from mobo.replacement.deform_parameters import replace_ring_die_temperature
+    from mobo.utils.sample_recovery import RecoveryContext, _parse_key, _ring_die_temperature
+
+    lines = ["REFTMP 1 900\n"]
+    for obj in range(2, 6):
+        lines.extend([f"OBJTYP {obj} 1 0\n", f"REFTMP {obj} 20\n", f"DIEGEO {obj} 1 4 2\n"])
+    bindings = [ParameterBinding("ring_die_temperature", "ring_dies", None, "150")]
+    key = tmp_path / "input.KEY"
+    context = RecoveryContext("ring_die_temperature", "ring_dies", None, key)
+    generated = replace_ring_die_temperature(lines, bindings)
+    assert generated[0] == lines[0]
+    key.write_text("".join(generated), encoding="utf-8")
+    assert _ring_die_temperature(_parse_key(key), context) == 150
+    for bad in [lines + ["RZ 2 4\n"], lines + ["REFTMP 2 20\n"], lines[:2] + lines[3:]]:
+        with pytest.raises(ValueError):
+            replace_ring_die_temperature(bad, bindings)

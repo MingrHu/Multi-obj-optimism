@@ -44,7 +44,7 @@ KEYWORD    object_id    field_1    field_2    ...
 | `pressure_roll_speed_lower` | `MOVCTL` 控制点块 | 与上界共同缩放控制点速度列 | `pressure_roll` |
 | `pressure_roll_speed_upper` | `MOVCTL` 控制点块 | 与下界共同缩放控制点速度列 | `pressure_roll` |
 | `workpiece_temperature` | `NDTMP` | 更新默认初温及显式节点温度，保留参考温度 | `workpiece` |
-| `ring_die_temperature` | `NDTMP` | 同步设置对象 2～5 的实际初温 | `ring_dies` |
+| `ring_die_temperature` | `NDTMP` 或 `REFTMP` | 同步设置对象 2～5 的节点初温或刚体恒温 | `ring_dies` |
 | `driving_roll_rad_speed` | `ANGMOV` | 仅修改角速度控制、常量模式的速度字段 | `driving_roll` |
 | `ring_shear_friction_factor` | `FRCFAC 1 j 1 0 m` | 对象对 1–2/3/4/5 共同剪切因子 | `workpiece` |
 | `ring_contact_heat_transfer` | `IHTCOF 1 j 0 h` | 对象对 1–2/3/4/5 共同接触换热系数 | `workpiece` |
@@ -85,6 +85,11 @@ NDTMP        1       0    1.2000000000E+003
 `NDTMP object 0 T` 无显式节点记录时修改默认温度；有单列逐节点记录时同时修改默认值和所有节点值，
 保留记录数与其余字段。多列温度记录拒绝处理，避免误改历史温度/梯度列。
 TC4 多工步换模仍加载模板参考温度和参数化的工件节点温度片段。
+
+DEFORM V11 手册 §2.5 将无网格刚体温度设为常量。当前 7075 模板的对象 2～5
+均为 OBJTYP=1，含 DIEGEO 且无 RZ、ELMCON 和 NDTMP。此时同步改写四条唯一的
+REFTMP，反向提取时检查四个温度一致。GH4169 有网格辊模仍用 NDTMP，
+缺少某一辊模的节点温度时拒绝生成。TC18 上下模共用一个节点初温。
 
 ### 2.3 `MOVCTL`：平移运动控制
 
@@ -599,7 +604,7 @@ NSTEP按原主段缩放与TMAX变化比例取较大需求向上取整，不降�
 旧KEY、DB和结果不覆盖、不迁移；已保存的任务模板应手动选择新工作区。
 已有六列样本TSV可复用，需要重新生成KEY和DB。尚未执行本版本真实DEFORM求解。
 复核命令：`python -m pytest tests/unit/replacement tests/unit/automation tests/unit/utils/test_sample_recovery.py tests/unit/ui/test_gh4169_workflow.py -k "not real_7075" --no-cov`。
-排除的7075真实模板测试存在缺失模具NDTMP的既有问题，不作为本次通过项目。
+上述历史命令曾排除 7075 模板。现已按无网格刚体恒温处理，当前回归包含该测试。
 2026-11-11 单梯形版关联回归501项通过，另排除上述1项；覆盖241个两位小数速度、
 旧五/六点迁移、重复生成、严格停止验收、旧六点DB拒收和UI流程。
 现有300行LHS样本全部通过曲线面积和SMAX先于TMAX的理论检查；真实标准KEY在
@@ -640,6 +645,7 @@ Start, Stop and Resume Simulation（停止与继续）、Trouble Shooting Simula
 
 两种接触参数各自同步写入 j=2、3。上下模共用初温，成形过程温度由传热求解决定。
 原始文件的 800 °C 模温仅供基准复算，超出 DOE 窗口。保留 REFTMP、USRSUB、材料表和网格。
+生成样本前校验 USRSUB 1 1、UENAME 1 4 第三项 avergs_、上模零初始行程及 MDSOBJ 合模条件。
 PDIE=2，DSMAX=0.02 mm，NSTEP=1000。终态按 MDSOBJ 2 3 3 2 检查两参考点 Z 向
 间距 2 mm 和上模正向行程 17.59426 mm，两项绝对容差均为 0.001 mm。
 
@@ -653,10 +659,21 @@ keys = task.prepare_keys(samples)
 ```
 
 真实计算前，按 DEFORM V11 手册 §8.4 在独立部署中配置 32 位用户引擎，
-用现有 `MOBO_DEF_ARM_CTL` 指向该部署的控制程序。启动前核对同目录
+设置 `MOBO_TC18_DEF_ARM_CTL` 指向该部署的 `DEF_ARM_CTL.COM`。未设置时沿用
+`MOBO_DEF_ARM_CTL` 或 PATH。常规任务不读取 TC18 专用配置。
+控制器目录须包含 `DEF_ARM.COM`。本机用户引擎依赖 32 位 `mpich.dll`，
+须具备匹配的 DEFORM 3D 许可、可用前处理器和可写的独立工作区。
+手册给出的 Windows 部署位置是安装树的 3D 目录。单独指定 EXE 不能替代控制器。
+独立部署应在小工况中核实控制器实际启动的引擎路径及重划分后的调用路径。
+启动前核对同目录
 `DEF_SIM.EXE` 的 SHA-256 与 `automation/solver.py` 中 TC18_ENGINE_SHA256 一致。
 工作目录中存在 64bit.DAT 或引擎不符时不启动。日志须确认 32 位运行，复算原始工况
 并核实本构及组织变量后再用于批量研究。路径检查与文件哈希无法单独证明材料子程序的物理含义。
+
+批处理校验本轮 LOG 的结束标志和 MSG 更新。异常停止、步号不一致等致命错误优先于结束标志。
+求解或增量提取失败时，调度器等待已调度的任务结束，在进度文件记录失败路径并报告失败。
+已完成求解但提取失败的样本可续跑后处理。DB 更新后重导出 KEY，
+整批提取全部成功后才发布无表头数据集，避免缺行。
 
 输出依次为保存步上模绝对 Z 载荷峰值、等效应变总体标准差、损伤 P99、
 USRELM 第三列 avergs_ 的均值和总体标准差。后四项由 `extraction/tc18.py`

@@ -2985,9 +2985,8 @@ class ModelPage(QWidget, AsyncMixin):
             self.timer.stop()
         self._refresh_training_actions()
 
-    def _update_model_summary(
-        self, models: list[dict[str, Any]], target_names: list[str],
-    ) -> None:
+    @staticmethod
+    def _select_model_summary(models: list[dict[str, Any]]) -> dict[str, tuple[str, float | None]]:
         selected: dict[str, tuple[str, float | None]] = {}
         composite = next(
             (
@@ -3019,6 +3018,12 @@ class ModelPage(QWidget, AsyncMixin):
                     if current is None or current[1] is None or r2 > current[1]:
                         selected[target] = (family, r2)
 
+        return selected
+
+    def _update_model_summary(
+        self, models: list[dict[str, Any]], target_names: list[str],
+    ) -> None:
+        selected = self._select_model_summary(models)
         targets = list(dict.fromkeys(target_names or selected.keys()))
         if not targets and not selected:
             self.best_model_title.setText("训练结果")

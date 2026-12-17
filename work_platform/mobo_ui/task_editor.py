@@ -150,7 +150,7 @@ class TaskDefinitionEditor(QWidget):
             "die_temperature：TC18 上下模共同初温（both_dies，℃）\n"
             "top_die_speed：TC18 上模沿 +Z 合模速度（mm/s）\n"
             "shear_friction_factor、contact_heat_transfer：TC18 两接触面共用摩擦因子和换热系数\n"
-            "ring_die_temperature：对象2～5共同初温（NDTMP，℃）\n"
+            "ring_die_temperature：对象2～5共同温度（节点初温或刚体恒温，℃）\n"
             "pressure_roll_profile_peak_speed：芯辊进给峰值（mm/s），单梯形面积14.513mm，SMAX=14.5001mm即停\n"
             "driving_roll_rad_speed：驱动辊角速度（rad/s）\n"
             "ring_shear_friction_factor：工件与四个模具共同的剪切摩擦因子m\n"

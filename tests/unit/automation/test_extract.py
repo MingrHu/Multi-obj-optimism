@@ -118,3 +118,32 @@ def test_extract_dataset_routes_roundness(monkeypatch, tmp_path):
     key_path, which, object_id = calls[0]
     assert which == "inner" and object_id == 1
     assert key_path.endswith("model_terminal.KEY")
+
+
+def test_stale_key_and_incomplete_table_are_not_reused(monkeypatch, tmp_path):
+    import pytest
+    from pathlib import Path
+
+    db = tmp_path / "model.DB"
+    db.write_bytes(b"db")
+    key = tmp_path / "model_terminal.KEY"
+    key.write_bytes(b"old")
+    os.utime(key, (1, 1))
+    monkeypatch.setattr(extract, "db_to_key", lambda *_: None)
+    with pytest.raises(FileNotFoundError):
+        extract.export_terminal_key(str(db), str(tmp_path))
+    assert key.read_bytes() == b"old"
+    monkeypatch.setattr(extract, "db_to_key", lambda db, key, step: Path(key).write_bytes(b"new"))
+    extract.export_terminal_key(str(db), str(tmp_path))
+    assert key.read_bytes() == b"new"
+
+    def row(db, *_):
+        if db == "bad.DB":
+            raise ValueError("missing")
+        return ["100", "2"]
+
+    monkeypatch.setattr(extract, "extract_dataset_row", row)
+    with pytest.raises(RuntimeError, match="样本 19"):
+        extract.extract_dataset(["ok.DB", "bad.DB"], str(tmp_path), [[], [], ["100"], ["110"]],
+                                [], [], str(tmp_path), sample_indices=[3, 19])
+    assert not list(tmp_path.glob("*_result.txt"))
