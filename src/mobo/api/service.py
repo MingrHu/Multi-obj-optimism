@@ -15,7 +15,9 @@ from typing import Any
 from mobo.common.logging import logger
 from mobo.common.task_store import task_workspace
 from mobo.optimization.convergence import empty_curve, read_curve, record_convergence
-from mobo.optimization.objective_library import compile_plan, objective_catalog
+from mobo.optimization.objective_library import (
+    compile_plan, format_plan_expression, objective_catalog,
+)
 from mobo.surrogate.families import MODEL_FAMILIES, MODEL_INDICES
 from mobo.surrogate.hyperparameters import normalize_model_params, parameter_catalog
 
@@ -37,8 +39,37 @@ def get_training_hyperparameters() -> dict[str, Any]:
     return {"models": parameter_catalog()}
 
 
-def get_objective_library() -> dict[str, Any]:
-    return objective_catalog()
+def _resolve_doe_target_names(
+    state: dict[str, Any], training_run_id: str | None = None,
+) -> list[str]:
+    if training_run_id is not None:
+        selected = _select_training_run(state, training_run_id)
+    else:
+        training = state.get("training") or {}
+        finished = [
+            item for item in training.get("history", [])
+            if item.get("status") == "finished"
+        ]
+        selected = finished[-1] if finished else training
+    request = selected.get("request") or {}
+    all_names = list(request.get("all_var_list") or [])
+    input_count = request.get("input_var_count", 0)
+    if all_names and isinstance(input_count, int) and 0 < input_count < len(all_names):
+        return all_names[input_count:]
+    dataset = selected.get("dataset") or (state.get("training") or {}).get("dataset") or {}
+    return list(dataset.get("target_names") or [])
+
+
+def get_objective_library(
+    doe_id: str | None = None, training_run_id: str | None = None,
+) -> dict[str, Any]:
+    if doe_id is None:
+        return objective_catalog()
+    valid_id = _require_id({"id": doe_id})
+    if training_run_id is not None and not isinstance(training_run_id, str):
+        raise ApiError("training_run_id 必须是字符串")
+    state = store.load(valid_id)
+    return objective_catalog(_resolve_doe_target_names(state, training_run_id))
 
 
 def _recover_interrupted_optimizations() -> list[str]:
@@ -1403,11 +1434,15 @@ def _normalize_optimization(payload, state) -> dict[str, Any]:
     )
     objectives = payload.get("objectives")
     limits = payload.get("constraints", [])
+    objective_expression = None
     if "objective_plan" in payload:
         if "objectives" in payload or "constraints" in payload:
             raise ApiError("objective_plan 已包含目标和约束，请仅提交一种配置")
         try:
-            objectives, limits = compile_plan(payload["objective_plan"], output_names)
+            objectives, limits = compile_plan(
+                payload["objective_plan"], output_names, mode=mode,
+            )
+            objective_expression = format_plan_expression(payload["objective_plan"], mode=mode)
         except ValueError as exc:
             raise ApiError(str(exc)) from exc
     objective_names, objective_config = _normalize_optimization_objectives(objectives, output_names, mode)
@@ -1424,7 +1459,13 @@ def _normalize_optimization(payload, state) -> dict[str, Any]:
     )
     optimizer, config = _normalize_optimizer(payload.get("algorithm"), mode)
     return {
-        **({"objective_plan": payload["objective_plan"]} if "objective_plan" in payload else {}),
+        **(
+            {
+                "objective_plan": payload["objective_plan"],
+                "objective_expression": objective_expression,
+            }
+            if "objective_plan" in payload else {}
+        ),
         "target_model_ids": target_model_ids,
         "target_model_dirs": target_model_dirs,
         "training_run_id": selected_training_run_id,
@@ -1626,8 +1667,8 @@ def get_optimization(doe_id: str) -> dict[str, Any]:
 
 __all__ = [
     "add_doe", "delete_doe", "delete_training", "generate_sample",
-    "generate_training_dataset", "get_data", "get_optimization", "get_training_progress", "list_doe",
-    "save_training_dataset", "get_optimization_process",
+    "generate_training_dataset", "get_data", "get_objective_library", "get_optimization",
+    "get_training_progress", "list_doe", "save_training_dataset", "get_optimization_process",
     "start_inference", "start_optimization", "start_training",
     "stop_optimization", "stop_training",
 ]

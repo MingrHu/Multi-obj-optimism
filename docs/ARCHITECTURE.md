@@ -72,7 +72,7 @@ DOE 聚合服务。路由层位于 `api.handler`，实际处理层位于 `api.se
 | `optimization/ga` | `problem.py` | `SurrogateOptimizationProblem`（pymoo 批量问题；整代代理模型预测并缓存重复候选解）|
 | `optimization/ga` | `operators.py` | `AdaptiveSBX` 自适应交叉、Pareto 结果读写 |
 | `optimization/ga` | `run.py` | `NSGA2_run` 运行入口 |
-| `optimization` | `objective_library.py` | 独立维护目标函数、模板字段和方案校验。增加任务时在 `TEMPLATES` 中登记唯一标识、名称和字段映射，可复用已有规则。HTTP 和桌面端从同一目录获取模板，NSGA-II 与 PPO 共用偏差计算。 |
+| `optimization` | `objective_library.py` | 维护固定目标函数形式目录（`min/max/target/interval`）、分层变量表达式生成、按优化模式的标量加权/Pareto 向量方案编译与物理偏差计算，供 HTTP、桌面端、NSGA-II 与 PPO 共用。 |
 | `optimization/rl` | `env.py` | `ForgingEnv`（Gymnasium 环境）|
 | `optimization/rl` | `run.py` | `train_and_optimize`（PPO）|
 | `optimization` | `service.py` | `run_optimization`/`query_optimization_status`：`opt_` 主键，参数化 NSGA-II 与结果落盘 |

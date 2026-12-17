@@ -1385,37 +1385,38 @@ DOE 尚无可用模型或指定的 `model_id` 不属于当前 DOE 时返回 HTTP
 
 ### 使用目标函数库
 
-`GET /api/v1/hust/doe/optimize/templates` 可独立查询，无需 DOE。响应的 `data.rules` 为函数代码到名称的映射。
-`data.templates[]` 包含 `id`、`name`、目标代码到说明的映射 `targets`、`use_training_outputs` 和 `presets`。每个预设组合由名称及一组目标代码构成，客户端可继续增减目标或调整规则。
-内置 7075、GH4169 单工步和 TC4 多工步模板各有五项可选目标；`custom` 模板以所选训练轮次的输出名称作为目标代码。
+`GET /api/v1/hust/doe/optimize/templates` 返回固定的目标函数形式目录，也可附带查询参数 `id=<doe_id>` 与可选 `training_run_id=<run_id>` 一并返回该训练轮次可用的目标变量 `target_variables` 及分层候选表达式 `hierarchical_options`。
 
-桌面工作台启动前必须应用目标方案。HTTP 客户端可在启动请求中用以下 `objective_plan` 字段整体替代原有的 `objectives` 和 `constraints`。同一请求混用两种形式返回 400。其余模型、训练轮次、变量边界和算法参数与本节示例相同。
+- `data.forms[]`：固定第 1 层目标函数形式列表，每项包含 `id`（`min`、`max`、`target`、`interval`）、`name`、`direction`、规范数学式 `formula`、所需参数元数据 `parameters` 和说明。
+- `data.modes`：`single`（标准化加权标量目标）、`multi`（Pareto 目标向量）和 `reinforcement_learning`（PPO 标准化奖励与约束惩罚）三种模式的目标合成规则。
+- `data.hierarchical_options[]`：传入 DOE 时按“第 1 层函数形式 → 第 2/3 层目标组合”展开候选定义。当训练输出数 $n \le 5$ 时，`powerset_expanded=true`，每个函数形式下的 `combination_groups[]` 按 `1` 指标、`2` 指标组合……`n` 指标全组合完整列出 $2^n - 1$ 种同向组合（同时提供多目标 Pareto 预览 `expression` 与单目标/PPO 等权标量预览 `weighted_expression`）；当 $n > 5$ 时自动退化为仅列出 $n$ 个单指标项以防止指数爆炸。
+- `data.rules` 与 `data.templates[]`：保留函数代码映射与内置碾环字段模板以兼容历史调用。
+
+桌面工作台通过固定分层下拉框直接生成 `objective_plan`。HTTP 客户端可在启动请求中用 `objective_plan` 整体替代 `objectives` 和 `constraints`（同一请求混用两种字段返回 HTTP 400）。直接按训练输出变量构建目标函数时无需传 `template_id`：
 
 ```json
 {
   "objective_plan": {
-    "template_id": "gh4169-ring-single-task-1",
     "terms": [
-      {"target":"average_grain_size","name":"晶粒尺寸","rule":"target","value":45,"weight":1},
-      {"target":"die_load_y","name":"载荷","rule":"constraint","upper":2000000}
+      {"rule": "max", "name": "var1"}
+    ],
+    "constraints": [
+      {"name": "var2", "upper": 2000000}
     ]
   }
 }
 ```
 
-示例数字仅演示输入格式。每项用 `target` 指定模板目标、`name` 绑定实际训练输出。每个目标及每个绑定输出在同一方案中只能出现一次。至少选择一个计分目标，支持任意非空子集。规则如下。
+每条 `terms[]` 通过 `rule` 指定目标函数形式、`name` 指定所选训练轮次的输出目标变量；每个目标变量在 `terms` 中最多出现一次，且至少包含一个有效优化目标。各函数形式的数学定义如下：
 
-| rule | 参数 | 优化含义 |
+| rule | 附加参数 | 目标函数定义 |
 | --- | --- | --- |
-| min / max | weight | 最小化或最大化预测值 |
-| target | value、weight | 最小化预测值与给定值的绝对偏差 |
-| interval | low、high、weight | 区间内代价为 0，区间外代价为到最近端点的距离 |
-| constraint | lower 或 upper | 该输出仅参与约束 |
+| `min` | 可选 `weight` | $\min y(x)$，表达式为 `min(var)` |
+| `max` | 可选 `weight` | $\max y(x)$，表达式为 `max(var)` |
+| `target` | `value`、可选 `weight` | $\min \|y(x) - v\|$，最小化预测值与目标值 $v$ 的绝对偏差 |
+| `interval` | `low`、`high`、可选 `weight` | $\min \max(0, \text{low} - y(x), y(x) - \text{high})$，区间内偏差为 0 |
 
-任意计分目标也可填写约束 `lower`、`upper`。区间端点及约束值均使用模型输出的原始单位。
-权重取有限数值 0 至 1，单目标与 PPO 的计分权重之和须为 1；多目标对各项独立排序。
-单目标与 PPO 对偏差和区间距离按训练输出的标准差缩放；直接最小化或最大化沿用训练标准化器。
-结果表保存各计分输出的原始预测值。方案快照保存在对应优化轮次的 `request.objective_plan`，可通过第 11 节的历史接口读取。
+输出约束可在 `objective_plan.constraints[]` 中按 `name`、`lower`、`upper` 独立声明（同时兼容历史模板 `template_id`、`target` 映射及行内约束字段）。目标值、区间端点及约束限值均使用该输出的原始物理单位。仅优化单个目标变量时权重自动记为 `1.0`；`single` 与 `reinforcement_learning` 模式组合多个目标变量时，每项权重须严格大于 `0` 且总和为 `1`，算法按训练输出标准化尺度合成标量目标；`multi` 模式构建无权重的 Pareto 目标向量 `(f1, f2, ...)`。结果表始终保存各优化目标的原始预测值；方案快照与编译后的数学表达式分别保存在对应优化轮次的 `request.objective_plan` 与 `request.objective_expression`。
 
 接口支持标准化加权单目标、Pareto 多目标和 PPO 强化学习三种模式。调用方提交目标、约束、设计变量和 `target_model_ids`，后端从 DOE 训练记录推导完整字段顺序和变量下标。`target_model_ids` 必须为该训练轮次的每个输出显式选择一个候选模型；优化时每个输出分别加载所选模型及其 X/Y 标准化器和超参数。`model_id` 不再用于优化提交。下列示例显式指定 `training_run_id`，其值来自第4节训练提交响应的 `data.run_id`；省略时自动绑定本 DOE 最近完成的训练轮次。
 

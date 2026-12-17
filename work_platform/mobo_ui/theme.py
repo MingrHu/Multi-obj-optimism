@@ -100,7 +100,17 @@ QPushButton:focus, QToolButton:focus { border-color: @accent@; }
 QPushButton#Primary { background: @primary@; border-color: @primary@; color: #ffffff; font-weight: 600; }
 QPushButton#Primary:hover { background: @accent@; border-color: @accent@; }
 QPushButton#Danger { color: @danger@; background: transparent; }
-QPushButton:disabled, QToolButton:disabled, QPushButton#Primary:disabled, QPushButton#Danger:disabled {
+QPushButton#DropdownButton {
+  background: @input@; border: 1px solid @border@; border-radius: 3px;
+  padding: 5px 28px 5px 9px; min-height: 21px; text-align: left; color: @text@;
+}
+QPushButton#DropdownButton:hover { border-color: @muted@; background: @input@; }
+QPushButton#DropdownButton:focus { border-color: @accent@; }
+QPushButton#DropdownButton::menu-indicator {
+  image: url(@DOWN@); subcontrol-origin: border; subcontrol-position: center right;
+  right: 8px; width: 10px; height: 7px;
+}
+QPushButton:disabled, QToolButton:disabled, QPushButton#Primary:disabled, QPushButton#Danger:disabled, QPushButton#DropdownButton:disabled {
   background: @raised@; border-color: @subtle@; color: @disabled@; }
 QPushButton#Nav { border: 0; border-left: 3px solid transparent; background: transparent;
   text-align: left; padding: 10px 12px; color: @muted@; border-radius: 3px; }
@@ -172,9 +182,11 @@ QSplitter::handle { background: @subtle@; }
 QStatusBar { background: @surface@; color: @muted@; border-top: 1px solid @subtle@; font-size: 11px; }
 QStatusBar::item { border: none; }
 QToolTip { background: @surface@; color: @text@; border: 1px solid @border@; padding: 6px; }
-QMenu { background: @surface@; border: 1px solid @border@; padding: 4px; }
+QMenu { background: @surface@; border: 1px solid @border@; padding: 4px; color: @text@; }
 QMenu::item { padding: 6px 24px; }
-QMenu::item:selected { background: @selected@; }
+QMenu::item:selected { background: @selected@; color: @text@; }
+QMenu::item:disabled { color: @disabled@; }
+QMenu::separator { height: 1px; background: @subtle@; margin: 4px 6px; }
 """
     for name, color in colors.items():
         template = template.replace(f"@{name}@", color)

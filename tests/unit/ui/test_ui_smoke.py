@@ -13,10 +13,9 @@ def _apply_test_plan(page):
 
     outputs = page.objective_outputs
     page.apply_objective_plan({
-        "template_id": "custom",
-        "terms": [{"target": name, "name": name, "rule": "min", "weight": 1 / len(outputs)}
+        "terms": [{"rule": "min", "name": name, "weight": 1 / len(outputs)}
                   for name in outputs],
-    }, objective_catalog())
+    }, objective_catalog(outputs))
 
 
 def test_pyside_application_module_imports_when_gui_extra_is_installed():
@@ -25,38 +24,100 @@ def test_pyside_application_module_imports_when_gui_extra_is_installed():
     assert callable(module.main)
 
 
-def test_objective_dialog_binds_subset_and_schema_change_invalidates_plan(monkeypatch):
+def test_hierarchical_objective_dropdown_forms_valid_objectives_across_modes(monkeypatch):
     pytest.importorskip("PySide6")
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
-    from mobo.optimization.objective_library import objective_catalog
 
     module = importlib.import_module("work_platform.mobo_ui.app")
     app = QApplication.instance() or QApplication([])
     page = module.OptimizationPage(module.QThreadPool.globalInstance(), lambda: None)
-    schema = {"inputs": [{"name": "x", "lower": 0, "upper": 1}], "outputs": ["晶粒", "载荷"]}
+    assert not page.objective_selector.isEnabled()
+
+    schema = {
+        "inputs": [
+            {"name": "x1", "lower": 0, "upper": 1},
+            {"name": "x2", "lower": 10, "upper": 20},
+            {"name": "x3", "lower": 100, "upper": 200},
+        ],
+        "outputs": ["var1", "var2"],
+    }
     page.set_schema(schema)
-    catalog = objective_catalog()
-    dialog = module.ObjectivePlanDialog(catalog, page.objective_outputs, None, "single", page)
-    dialog.select_preset(dialog.presets.findText("改善内外圈圆度"))
-    assert {row[0] for row in dialog.rows if row[1].isChecked()} == {"roundness_inner", "roundness_outer"}
-    for row in dialog.rows:
-        row[1].setChecked(False)
-    _, check, field, rule, values = next(row for row in dialog.rows if row[0] == "average_grain_size")
-    check.setChecked(True)
-    field.setCurrentIndex(field.findData("晶粒"))
-    rule.setCurrentIndex(rule.findData("target"))
-    assert values[0].isEnabled() and not values[1].isEnabled()
-    dialog.apply()
-    assert dialog.plan is None
-    values[0].setText("45")
-    dialog.apply()
-    assert dialog.plan["terms"] == [{"target": "average_grain_size", "name": "晶粒", "rule": "target",
-                                     "value": 45.0, "weight": 1.0}]
-    page.apply_objective_plan(dialog.plan, catalog)
+    assert page.objective_selector.isEnabled()
+    assert page.objective_selector.form_ids() == ["min", "max", "target", "interval"]
+    assert page.objective_selector.variables_for_form("max") == [
+        ("var1", "max(var1)"),
+        ("var2", "max(var2)"),
+    ]
+
+    # Single-target hierarchical selection: form -> variable -> max(var1)
+    page.objective_selector.select_objective("max", "var1")
+    assert page.objective_selector.text() == "max(var1)"
+    assert "max(var1)" in page.objective_panel.formula_label.text()
+    for mode_code in ("multi", "single", "reinforcement_learning"):
+        page.mode.setCurrentIndex(page.mode.findData(mode_code))
+        assert page.validate_configuration()
+        assert page.objective_selector.text() == "max(var1)"
+
+    # Target value rule requires parameter v before becoming valid
+    page.objective_selector.select_objective("target", "var1")
+    assert not page.validate_configuration()
+    page.objective_panel.term_table.cellWidget(0, 2).setText("45")
     assert page.validate_configuration()
+    assert page.objective_selector.text() == "min(|var1 - 45|)"
+
+    # Multi-target composition: Pareto vector in multi, standardized weighted sum in single/PPO
+    page.mode.setCurrentIndex(page.mode.findData("multi"))
+    page.objective_selector.select_objective("min", "var1")
+    page.objective_selector.select_objective("max", "var2", append=True)
+    assert page.validate_configuration()
+    assert page.objective_selector.text() == "(min(var1), max(var2))"
+    assert page.objective_plan == {
+        "terms": [{"rule": "min", "name": "var1"}, {"rule": "max", "name": "var2"}],
+    }
+
+    page.mode.setCurrentIndex(page.mode.findData("single"))
+    assert page.validate_configuration()
+    assert page.objective_selector.text() == "min(0.5·z(var1) - 0.5·z(var2))"
+    assert page.objective_plan == {
+        "terms": [
+            {"rule": "min", "name": "var1", "weight": 0.5},
+            {"rule": "max", "name": "var2", "weight": 0.5},
+        ],
+    }
+
+    # Optional raw-unit output constraint on second variable when optimizing only var1
+    page.objective_selector.select_objective("min", "var1")
+    page.objective_panel.add_empty_constraint()
+    c_var = page.objective_panel.constraint_table.cellWidget(0, 0)
+    c_var.setCurrentIndex(c_var.findData("var2"))
+    page.objective_panel.constraint_table.cellWidget(0, 2).setText("300")
+    assert page.validate_configuration()
+    assert page.objective_plan["constraints"] == [{"name": "var2", "upper": 300.0}]
+    assert "var2 ≤ 300" in page.objective_panel.formula_label.text()
+
+    # One-click homogeneous multi-indicator selection from 2^n - 1 submenu
+    three_out_schema = {**schema, "outputs": ["var1", "var2", "var3"]}
+    page.set_schema(three_out_schema)
+    assert len(page.objective_selector.combinations_for_form("min")) == 7
+    page.mode.setCurrentIndex(page.mode.findData("multi"))
+    page.objective_selector.select_combination("min", ("var1", "var3"))
+    assert page.validate_configuration()
+    assert page.objective_selector.text() == "(min(var1), min(var3))"
+
+    page.mode.setCurrentIndex(page.mode.findData("single"))
+    assert page.validate_configuration()
+    assert page.objective_selector.text() == "min(0.5·z(var1) + 0.5·z(var3))"
+
+    # > 5 outputs caps submenu at size-1 to avoid exponential menu explosion
+    six_out_schema = {**schema, "outputs": [f"y{i}" for i in range(1, 7)]}
+    page.set_schema(six_out_schema)
+    assert len(page.objective_selector.combinations_for_form("min")) == 6
+
+    # Schema reset clears and invalidates previous objective plan
     page.set_schema(schema)
     assert not page.validate_configuration()
+    page.close()
     app.processEvents()
 
 
@@ -1415,7 +1476,7 @@ def test_optimization_tables_use_structured_editors_and_live_validation(monkeypa
     assert not page.validate_configuration()
     _apply_test_plan(page)
     assert isinstance(page.variables.itemDelegateForColumn(1), module.NumericDelegate)
-    assert [row[2] for row in page.objectives.rows()] == ["0.5", "0.5"]
+    assert [row[4] for row in page.objectives.rows()] == ["0.5", "0.5"]
     assert page.validate_configuration()
 
     page.variables.item(0, 2).setText("800")

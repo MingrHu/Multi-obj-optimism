@@ -1039,8 +1039,23 @@ def test_objective_library_submission_and_history(monkeypatch, tmp_path):
     client = _client(monkeypatch, tmp_path)
     catalog = client.get("/api/v1/hust/doe/optimize/templates").json["data"]
     assert set(catalog["rules"]) == {"min", "max", "target", "interval"}
+    assert [item["id"] for item in catalog["forms"]] == ["min", "max", "target", "interval"]
+    assert set(catalog["modes"]) == {"single", "multi", "reinforcement_learning"}
     assert len(catalog["templates"]) == 4
     _prepare_optimization_doe("plan")
+    scoped = client.get(
+        "/api/v1/hust/doe/optimize/templates", query_string={"id": "plan"},
+    ).json["data"]
+    assert scoped["target_variables"] == ["y1", "y2", "limit"]
+    assert scoped["powerset_expanded"] is True
+    max_node = next(item for item in scoped["hierarchical_options"] if item["form"] == "max")
+    assert max_node["combination_count"] == 7
+    assert [len(g["items"]) for g in max_node["combination_groups"]] == [3, 3, 1]
+    assert max_node["variables"][0] == {"name": "y1", "expression": "max(y1)"}
+    assert client.get(
+        "/api/v1/hust/doe/optimize/templates", query_string={"id": "missing"},
+    ).status_code == 404
+
     monkeypatch.setattr(service.registry, "start", lambda *args: None)
     plan = {"template_id": "tc4-ring-multi-task-1", "terms": [
         {"name": "y1", "target": "average_grain_size", "rule": "target", "value": 25, "weight": 1},
@@ -1056,8 +1071,30 @@ def test_objective_library_submission_and_history(monkeypatch, tmp_path):
     history = client.get("/api/v1/hust/doe/optimize/getById?id=plan").json["data"]["history"]
     req = history[-1]["request"]
     assert req["objective_plan"] == plan
+    assert req["objective_expression"] == "min(|y1 - 25|)"
     assert req["objective_config"][0]["function"] == {"rule": "target", "value": 25}
     assert req["constraints"] == [{"target_obj": "limit", "constraint_kind": "upper", "limit_value": 30}]
+
+    direct_plan = {
+        "terms": [{"rule": "max", "name": "y1"}],
+        "constraints": [{"name": "limit", "upper": 30}],
+    }
+    direct_resp = client.post(url, json={**payload, "objective_plan": direct_plan})
+    assert direct_resp.status_code == 202
+    direct_req = client.get("/api/v1/hust/doe/optimize/getById?id=plan").json["data"]["history"][-1]["request"]
+    assert direct_req["objective_expression"] == "max(y1)"
+    assert direct_req["objective_config"] == [{"name": "y1", "minimize": False, "weight": 1.0}]
+
+    zero_weight = client.post(url, json={
+        **payload,
+        "objective_plan": {
+            "terms": [
+                {"rule": "min", "name": "y1", "weight": 1.0},
+                {"rule": "max", "name": "y2", "weight": 0.0},
+            ],
+        },
+    })
+    assert zero_weight.status_code == 400
 
 
 def test_optimization_accepts_multi_and_weighted_single(monkeypatch, tmp_path):

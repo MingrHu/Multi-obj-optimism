@@ -1,5 +1,7 @@
 """HTTP request validation for model selection, objectives, bounds and optimizer settings."""
 
+from math import isfinite
+
 from .errors import ApiError, ConflictError
 
 
@@ -51,9 +53,12 @@ def _normalize_optimization_objectives(value, output_names, mode):
             raise ApiError("objectives.direction 仅支持 min 或 max")
         weight = item.get("weight")
         if weighted and (
-            isinstance(weight, bool) or not isinstance(weight, (int, float)) or weight < 0
+            isinstance(weight, bool)
+            or not isinstance(weight, (int, float))
+            or not isfinite(float(weight))
+            or weight <= 0
         ):
-            raise ApiError("single和reinforcement_learning模式必须提供非负weight")
+            raise ApiError("single和reinforcement_learning模式必须提供大于0的有限weight")
         names.append(item["name"])
         config.append({"name": item["name"], "minimize": direction == "min", "weight": weight})
     if len(names) != len(set(names)):

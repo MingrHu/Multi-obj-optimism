@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import weakref
 from functools import lru_cache, partial
 from pathlib import Path
 from time import perf_counter
@@ -83,9 +84,11 @@ from .core import (
     stage_text,
     status_view,
 )
+from mobo.optimization.objective_library import objective_catalog
+
 from .tables import DataTable, ResultTableModel as ResultTableModel, VirtualDataTable
 from .task_editor import TaskDefinitionEditor
-from .objective_dialog import ObjectivePlanDialog
+from .objective_dialog import HierarchicalObjectiveDropdown, ObjectiveFunctionPanel
 from .theme import (
     DisplayMode,
     apply_application_theme,
@@ -3696,7 +3699,7 @@ class OptimizationPage(QWidget, AsyncMixin):
         self.schema_ready_for_optimization = False
         self.objective_plan = None
         self.objective_outputs = []
-        self.library_loading = False
+        self.objective_catalog = objective_catalog()
         self.optimization_state = "not_started"
         self.selection_revision = 0
         self.doe_refresh_in_flight = False
@@ -3979,18 +3982,40 @@ class OptimizationPage(QWidget, AsyncMixin):
         tables = QHBoxLayout()
         objective_card, objective_layout = card(
             "目标函数",
-            "打开目标函数库，选择任务模板并将各项目标绑定到本轮训练输出。",
+            "先选择目标函数形式（min / max / 接近目标值 / 落入区间），再选择目标变量生成目标函数；可按需追加组合目标或输出约束。",
         )
-        self.objectives = DataTable()
-        self.objectives.enable_wide_columns()
-        self.objectives.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.plan_headers = ["训练输出", "目标函数", "权重", "约束下限", "约束上限"]
-        self.objectives.set_data(self.plan_headers, [])
-        self.library_button = QPushButton("打开目标函数库")
-        self.library_button.clicked.connect(self.open_objective_library)
-        form.addWidget(QLabel("优化任务定义"), 6, 0)
-        form.addWidget(self.library_button, 6, 1, 1, 2)
-        objective_layout.addWidget(self.objectives)
+        self_ref = weakref.ref(self)
+        self.objective_selector = HierarchicalObjectiveDropdown(self)
+        self.objective_selector.set_mode(str(self.mode.currentData()))
+        self.objective_selector.combination_selected.connect(
+            lambda form_id, variables, append: (
+                (page := self_ref())
+                and page._on_dropdown_combination_selected(form_id, variables, append)
+            )
+        )
+        form.addWidget(QLabel("目标函数库"), 6, 0)
+        form.addWidget(self.objective_selector, 6, 1, 1, 2)
+        form.addWidget(HelpButton(
+            "目标函数库",
+            "分层固定下拉选择：第 1 层选择目标函数形式（最小化 min、最大化 max、"
+            "接近目标值 min(|y-v|)、落入目标区间 min(dist(y,[a,b]))）；输出目标数"
+            "不超过 5 项时，各函数类型下按单指标、2 指标组合……全指标组合完整展开 2^n - 1"
+            " 种同向目标函数（单目标与 PPO 默认初始化等权重，可在下方表格微调）。\n\n"
+            "异向或混合形式目标（如 min(y1) + max(y2)）及输出超过 5 项的任务，可通过"
+            "下拉菜单“追加组合目标项”或下方目标函数面板自由拼装并附加 s.t. 输出约束。",
+            self,
+        ), 6, 3)
+        self.objective_panel = ObjectiveFunctionPanel(self)
+        self.objective_panel.set_mode(str(self.mode.currentData()))
+        self.objectives = self.objective_panel.term_table
+        panel_ref = weakref.ref(self.objective_panel)
+        self.objective_selector.cleared.connect(
+            lambda: (panel := panel_ref()) and panel.clear_all()
+        )
+        self.objective_panel.changed.connect(
+            lambda: (page := self_ref()) and page._on_objective_panel_changed()
+        )
+        objective_layout.addWidget(self.objective_panel)
         tables.addWidget(objective_card, 1)
         variable_card, variable_layout = card(
             "设计变量与边界",
@@ -4057,7 +4082,6 @@ class OptimizationPage(QWidget, AsyncMixin):
         }
         self.objective_plan = None
         self.objective_outputs = outputs
-        self.objectives.blockSignals(True)
         self.variables.blockSignals(True)
         self.variables.set_data(
             ["名称", "下限", "上限"],
@@ -4070,9 +4094,9 @@ class OptimizationPage(QWidget, AsyncMixin):
                 for item in inputs
             ],
         )
-        self.objectives.set_data(self.plan_headers, [])
-        self.objectives.blockSignals(False)
         self.variables.blockSignals(False)
+        self.objective_panel.set_outputs(outputs, self.objective_catalog)
+        self.objective_selector.set_context(self.objective_catalog, outputs, [])
         self.validate_configuration()
 
     def _does_loaded(self, data: dict[str, Any]) -> None:
@@ -4172,10 +4196,14 @@ class OptimizationPage(QWidget, AsyncMixin):
             item["name"] for item in schema_inputs
             if float(item["lower"]) >= float(item["upper"])
         ]
-        detail = f"已加载 {len(input_names)} 个设计变量和 {len(targets)} 个训练输出。请在目标函数库中定义优化方案。"
+        detail = (
+            f"已加载 {len(input_names)} 个设计变量和 {len(targets)} 个目标变量。"
+            "请在“目标函数库”下拉框按“函数形式 → 目标变量”选择目标函数。"
+        )
         if constant_names:
             detail += " 以下变量在训练数据中为常量，请手动设置有效上下界：" + "、".join(constant_names)
         self.schema_hint.setText(detail)
+        self._sync_objective_catalog(doe_id, selected_run_id or None, revision)
         self._refresh_optimization_actions()
 
     def _populate_optimization_training_runs(self, data: dict[str, Any]) -> None:
@@ -4287,45 +4315,44 @@ class OptimizationPage(QWidget, AsyncMixin):
         self._refresh_optimization_model_hint()
         self.validate_configuration()
 
-    def open_objective_library(self) -> None:
-        if not self.library_button.isEnabled():
+    def _sync_objective_catalog(
+        self, doe_id: str, run_id: str | None, revision: int,
+    ) -> None:
+        client = self.client_provider()
+        if client is None or not hasattr(client, "objective_library"):
             return
-        revision = self.selection_revision
-        self.library_loading = True
-        self._refresh_optimization_actions()
 
-        def loaded(catalog):
-            self.library_loading = False
-            self._refresh_optimization_actions()
-            if revision != self.selection_revision or not self.library_button.isEnabled():
+        def loaded(catalog: dict[str, Any]) -> None:
+            if revision != self.selection_revision or doe_id != self.current_doe_id():
                 return
-            dialog = ObjectivePlanDialog(catalog, self.objective_outputs, self.objective_plan,
-                                         self.mode.currentData(), self)
-            if dialog.exec() == QDialog.DialogCode.Accepted and revision == self.selection_revision:
-                self.apply_objective_plan(dialog.plan, catalog)
+            if isinstance(catalog, dict) and catalog.get("forms"):
+                self.objective_catalog = catalog
+                self.objective_panel.set_catalog(catalog)
+                self.objective_selector.set_context(
+                    catalog, self.objective_outputs, self.objective_panel.selected_variables(),
+                )
+                self.validate_configuration()
 
-        def failed(message):
-            self.library_loading = False
-            self._refresh_optimization_actions()
-            if revision == self.selection_revision:
-                self.show_error(message)
+        self.run_async(
+            lambda: client.objective_library(doe_id, run_id),
+            loaded,
+            lambda _message: None,
+        )
 
-        self.run_async(lambda: self.client_provider().objective_library(), loaded, failed)
+    def _on_dropdown_combination_selected(
+        self, form_id: str, variables: list[str] | tuple[str, ...], append: bool,
+    ) -> None:
+        self.objective_panel.apply_combination_selection(form_id, variables, append=append)
 
-    def apply_objective_plan(self, plan, catalog):
-        self.objective_plan = plan
-        rows = []
-        for term in plan["terms"]:
-            rule = term["rule"]
-            label = catalog["rules"].get(rule, "仅作约束")
-            if rule == "target":
-                label += f" {term['value']:g}"
-            elif rule == "interval":
-                label += f" [{term['low']:g}, {term['high']:g}]"
-            rows.append([term["name"], label, f"{term['weight']:.5g}" if "weight" in term else "—",
-                         term.get("lower", "—"), term.get("upper", "—")])
-        self.objectives.set_data(self.plan_headers, rows)
+    def _on_objective_panel_changed(self) -> None:
         self.validate_configuration()
+
+    def apply_objective_plan(
+        self, plan: dict[str, Any], catalog: dict[str, Any] | None = None,
+    ) -> None:
+        if catalog is not None:
+            self.objective_catalog = catalog
+        self.objective_panel.restore(plan, self.objective_catalog)
 
     def _optimization_training_run_selected(self, _index: int) -> None:
         doe_id = self.current_doe_id()
@@ -4484,11 +4511,14 @@ class OptimizationPage(QWidget, AsyncMixin):
         self._refresh_algorithm_parameter_summary()
 
     def mode_changed(self) -> None:
-        rl = self.mode.currentData() == "reinforcement_learning"
+        mode = str(self.mode.currentData())
+        rl = mode == "reinforcement_learning"
         self.algorithm.clear()
         self.algorithm.addItem("PPO 强化学习", "ppo") if rl else self.algorithm.addItem("NSGA-II 遗传算法", "nsga2")
         self.parameter_stack.setCurrentIndex(1 if rl else 0)
         self._refresh_algorithm_parameter_summary()
+        self.objective_selector.set_mode(mode)
+        self.objective_panel.set_mode(mode)
         self.validate_configuration()
 
     def validate_configuration(self, _item=None) -> bool:
@@ -4497,12 +4527,12 @@ class OptimizationPage(QWidget, AsyncMixin):
         error_rows: set[tuple[DataTable, int]] = set()
         variable_rows = self._cell_rows(self.variables)
         variable_names = [row[0] for row in variable_rows]
-        if not self.objective_plan:
-            errors.append("请先打开目标函数库并应用优化方案")
-        elif self.mode.currentData() != "multi" and abs(sum(
-            term.get("weight", 0) for term in self.objective_plan["terms"] if term["rule"] != "constraint"
-        ) - 1) > 1e-8:
-            errors.append("请打开目标函数库并重新应用权重")
+        plan, expression, objective_errors = self.objective_panel.build_plan()
+        self.objective_plan = plan
+        self.objective_selector.set_summary(
+            expression, self.objective_panel.selected_variables(),
+        )
+        errors.extend(objective_errors)
         if not variable_rows:
             errors.append("至少需要一个设计变量")
         if len(variable_names) != len(set(variable_names)):
@@ -4546,9 +4576,13 @@ class OptimizationPage(QWidget, AsyncMixin):
                 f"color:{status_colors('warning')[1]}"
             )
         else:
-            message = "配置检查通过"
+            message = f"配置检查通过（{expression}）" if expression else "配置检查通过"
             if self.mode.currentData() == "multi":
-                message += "；多目标模式的权重仅记录，不参与 NSGA-II 的 Pareto 排序"
+                term_count = len((plan or {}).get("terms") or [])
+                if term_count == 1 and len(self.objective_outputs) > 1:
+                    message += "；当前仅选择 1 个目标变量，NSGA-II 将按单目标寻优"
+                else:
+                    message += "；多目标模式按 Pareto 支配关系独立比较各目标分量"
             self.validation_hint.setText(message)
             self.validation_hint.setStyleSheet(
                 f"color:{status_colors('success')[1]}"
@@ -4576,7 +4610,8 @@ class OptimizationPage(QWidget, AsyncMixin):
             self.start_button.setText("重新优化")
         else:
             self.start_button.setText("启动优化")
-        self.library_button.setEnabled(not self.library_loading and not active)
+        self.objective_selector.setEnabled(bool(self.objective_outputs) and not active)
+        self.objective_panel.setEnabled(not active)
         self.start_button.setEnabled(ready and not active)
         self.stop_button.setEnabled(self.optimization_state in {"queued", "running"})
         self.convergence_button.setEnabled(
@@ -4603,8 +4638,12 @@ class OptimizationPage(QWidget, AsyncMixin):
         if not selected:
             QMessageBox.information(self, "未选择行", "请先在表格中选择要删除的整行。")
             return
+        if table is self.objectives and self.objective_panel.selected_variables():
+            self.objective_panel.remove_selected_terms()
+            return
         for row in selected:
             table.removeRow(row)
+        self.validate_configuration()
 
     def start_optimization(self) -> None:
         doe_id = str(self.doe_id.currentData() or self.doe_id.currentText()).strip()

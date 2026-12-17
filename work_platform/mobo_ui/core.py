@@ -262,8 +262,17 @@ class ApiClient:
             "POST", "/api/v1/hust/doe/inference/startInference", payload=payload,
         )
 
-    def objective_library(self) -> dict[str, Any]:
-        return self.request("GET", "/api/v1/hust/doe/optimize/templates")
+    def objective_library(
+        self, doe_id: str | None = None, training_run_id: str | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, str] = {}
+        if doe_id:
+            params["id"] = doe_id
+        if training_run_id:
+            params["training_run_id"] = training_run_id
+        return self.request(
+            "GET", "/api/v1/hust/doe/optimize/templates", params=params or None,
+        )
 
     def start_optimization(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self.request("POST", "/api/v1/hust/doe/optimize/start", payload=payload)

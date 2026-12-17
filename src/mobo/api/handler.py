@@ -105,7 +105,10 @@ def start_inference():
 
 @doe_api.get("/api/v1/hust/doe/optimize/templates")
 def get_objective_library():
-    return _ok(service.get_objective_library())
+    return _ok(service.get_objective_library(
+        request.args.get("id") or None,
+        request.args.get("training_run_id") or None,
+    ))
 
 
 @doe_api.post("/api/v1/hust/doe/optimize/start")
