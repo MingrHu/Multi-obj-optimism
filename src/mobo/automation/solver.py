@@ -34,6 +34,11 @@ from mobo.common.ring_control import TRAPEZOID_STROKE
 from mobo.extraction.tc18 import terminal_metrics
 
 from .execution_control import (BatchStopped, batch_scope, check_stopped, current_control, process_alive)
+from .solver_runtime import environment
+
+
+def _runtime():
+    return getattr(current_control(), "runtime", None)
 
 # DEFORM 可执行程序（需在 PATH 中，或设置对应环境变量）
 DEF_PRE_64 = os.environ.get("MOBO_DEF_PRE_64", "DEF_PRE_64.exe")
@@ -152,14 +157,19 @@ def _run_pre_with_commands_unlocked(commands: str) -> str:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(commands)
 
-        command = f'"{DEF_PRE_64}" < "{cmd_file}"'
-        process = subprocess.Popen(
-            command,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            shell=True,
-        )
+        runtime = _runtime()
+        if runtime:
+            with open(cmd_file, "rb") as commands_file:
+                process = subprocess.Popen(
+                    [str(runtime / "DEF_PRE_64.EXE")], stdin=commands_file,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                    cwd=runtime.parent, env=environment(runtime, runtime.parent),
+                )
+        else:
+            command = f'"{DEF_PRE_64}" < "{cmd_file}"'
+            process = subprocess.Popen(
+                command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, shell=True,
+            )
         control = current_control()
         if control is not None:
             control.register(process)
@@ -178,6 +188,8 @@ def _run_pre_with_commands_unlocked(commands: str) -> str:
                 f"output_chars={sum(len(line) for line in output_lines)}\n"
             )
         check_stopped()
+        if any("license error" in line.lower() for line in output_lines):
+            raise RuntimeError("DEFORM 前处理许可失败，请检查许可服务和 3D 授权")
         if return_code not in (0, None):
             output_tail = "".join(output_lines)[-2000:].strip()
             message = (
@@ -299,6 +311,8 @@ TC18_ENGINE_SHA256 = "400eeff328a55e326abe981259d1eb545a19715612e968b3dfd7cb7e05
 
 def tc18_controller(work_dir: str) -> str:
     """V11 的用户引擎须与专用控制程序同目录  不覆盖系统安装。"""
+    if _runtime():
+        return str(_runtime() / "DEF_ARM.COM")
     configured = os.environ.get("MOBO_TC18_DEF_ARM_CTL", DEF_ARM_CTL)
     controller = shutil.which(configured)
     if not controller:
@@ -369,7 +383,13 @@ def _check_solver_output(log: Path, message: Path, old_log: bytes,
 def _solve_db_sync_unlocked(db_path: str, *, required_stroke=None, tc18: bool = False) -> None:
     """同步求解单个 DB，并以进程返回码和 LOG 的 NORMAL STOP 判定成功。"""
     work_dir = os.path.dirname(os.path.abspath(db_path))
-    if tc18:
+    runtime = _runtime()
+    if runtime:
+        for marker in ("64bit.DAT", "DEF_SIM_DIR.DAT", "DEF_SIM.EXE", "DEF_SIM_64.EXE"):
+            if (Path(work_dir) / marker).exists():
+                raise RuntimeError(f"独立求解工作区存在冲突文件 {marker}")
+        controller = str(runtime / "DEF_ARM.COM")
+    elif tc18:
         controller = tc18_controller(work_dir)
     else:
         _configure_solver_bits(work_dir)
@@ -383,24 +403,30 @@ def _solve_db_sync_unlocked(db_path: str, *, required_stroke=None, tc18: bool = 
     message = Path(work_dir) / (stem + ".MSG")
     old_log = log.read_bytes() if log.is_file() else b""
     old_message = _output_stamp(message)
-    process = subprocess.Popen(
-        controller,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.STDOUT,
-        shell=False,
-        cwd=work_dir,
-        text=True,
-    )
+    if runtime:
+        old_db = _output_stamp(Path(db_path))
+        if not old_db or not old_db[1]:
+            raise RuntimeError("独立求解缺少有效 DB")
+        with log.open("ab") as output:
+            process = subprocess.Popen(
+                [controller, stem, "B"], stdin=subprocess.DEVNULL, stdout=output,
+                stderr=subprocess.STDOUT, cwd=work_dir, env=environment(runtime, Path(work_dir)),
+            )
+    else:
+        process = subprocess.Popen(
+            controller, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+            stderr=subprocess.STDOUT, shell=False, cwd=work_dir, text=True,
+        )
     control = current_control()
     try:
         if control is not None:
             control.register(process)
-        if process.stdin is None:
-            raise RuntimeError("无法打开 DEFORM 求解器标准输入")
-        process.stdin.write(stem + "\nB\n")
-        process.stdin.flush()
-        process.stdin.close()
+        if not runtime:
+            if process.stdin is None:
+                raise RuntimeError("无法打开 DEFORM 求解器标准输入")
+            process.stdin.write(stem + "\nB\n")
+            process.stdin.flush()
+            process.stdin.close()
         return_code = process.wait()
     finally:
         if control is not None:
@@ -408,9 +434,16 @@ def _solve_db_sync_unlocked(db_path: str, *, required_stroke=None, tc18: bool = 
             if control.event.is_set():
                 Path(os.path.join(work_dir, ".mobo_interrupted")).touch()
     check_stopped()
-    if return_code:
+    if runtime:
+        # V11 ARM returns DWORD(-1) even for a completed batch.
+        new_db = _output_stamp(Path(db_path))
+        if not new_db or not new_db[1] or new_db == old_db:
+            raise RuntimeError(f"独立求解未更新 DB：{db_path}")
+        if b"NORMAL STOP" not in log.read_bytes().removeprefix(old_log).upper():
+            raise RuntimeError(f"独立求解未正常结束：{log}")
+    if return_code and not (runtime and return_code == 0xFFFFFFFF):
         raise RuntimeError(f"DEFORM 求解器退出码为 {return_code}")
-    _check_solver_output(log, message, old_log, old_message, tc18)
+    _check_solver_output(log, message, old_log, old_message, tc18 or bool(runtime))
     if tc18:
         validate_tc18_db(db_path)
     if required_stroke is not None:

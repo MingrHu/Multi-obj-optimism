@@ -85,6 +85,7 @@ class BatchControl:
     """取消标记先于杀进程，确保队列不再补交任务。"""
 
     def __init__(self):
+        self.runtime = None
         self.event = threading.Event()
         self._lock = threading.Lock()
         self._processes = {}

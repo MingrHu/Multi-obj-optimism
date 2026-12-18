@@ -104,7 +104,8 @@ from .theme import (
 from .ui_helpers import HelpButton, configure_scrollable_tabs
 
 
-from mobo.automation.execution_control import BatchControl, batch_scope, check_stopped, stop_all_batches
+from mobo.automation.execution_control import BatchControl, check_stopped, stop_all_batches
+from mobo.automation.solver_runtime import local_config, runtime_scope, source_directory, verify
 
 
 WORKBENCH_TITLE = "锻造工艺优化工作台"
@@ -1061,6 +1062,20 @@ class AutomationPage(QWidget, AsyncMixin):
         self.workspace_path = PathPicker("任务输出工作区", directory=True)
         grid.addWidget(QLabel("工作区"), 3, 0)
         grid.addWidget(self.workspace_path, 3, 1, 1, 3)
+        self.solver_path = PathPicker("留空使用原环境，或选择 TC18 独立包根目录 / 3D", directory=True)
+        self.check_solver = QPushButton("检查环境")
+        self.check_solver.clicked.connect(self._check_solver)
+        grid.addWidget(QLabel("求解器目录"), 4, 0)
+        grid.addWidget(self.solver_path, 4, 1)
+        grid.addWidget(self.check_solver, 4, 2)
+        grid.addWidget(HelpButton(
+            "独立求解器",
+            "仅支持已验证的 DEFORM V11 TC18 32 位版本。请选择完整 3D 目录，"
+            "需包含 DEF_SIM.EXE、DEF_ARM.COM、DEF_PRE_64.EXE、mpich.dll 和同版重划分组件。"
+            "自动查找本机 DEFORM 许可配置。找不到时点击“检查环境”手动选择。需可用的 3D 许可。\n\n"
+            "按模板在本机记忆路径。首次使用请选新工作区。指定目录后校验失败将停止，"
+            "不会回退到系统引擎。多工步共用一个引擎，请核实材料子程序适用性。"
+        ), 4, 3)
         setup_layout.addLayout(grid)
         self.task_editor = TaskDefinitionEditor(multi=multi)
         setup_layout.addWidget(self.task_editor)
@@ -1208,6 +1223,32 @@ class AutomationPage(QWidget, AsyncMixin):
                 raise ValueError(f"样本文件共 {count} 条，结束编号不能超过 {count}")
         return {"sample_start": start - 1, "sample_end": end}
 
+    def _solver_key(self):
+        return "solver/" + self.task_editor.task_id.text().strip()
+
+    def _check_solver(self):
+        from mobo.automation.solver import TC18_ENGINE_SHA256
+        try:
+            path = source_directory(self.solver_path.text())
+            verify(path, TC18_ENGINE_SHA256)
+            try:
+                config = local_config(QSettings().value("solverLicense/config", ""))
+            except FileNotFoundError:
+                filename, _ = QFileDialog.getOpenFileName(
+                    self, "未找到许可配置，请选择本机 DEFORM 的 DEFORM_NLM_CONF",
+                    "", "DEFORM 许可配置 (DEFORM_NLM_CONF)",
+                )
+                if not filename:
+                    return
+                config = local_config(filename)
+                QSettings().setValue("solverLicense/config", str(config))
+        except (OSError, ValueError) as exc:
+            self.show_error(str(exc))
+            return
+        if self.task_editor.task_id.text().strip():
+            QSettings().setValue(self._solver_key(), str(path))
+        QMessageBox.information(self, "独立求解器", f"TC18 32 位文件校验通过。\n程序目录：{path}\n许可配置：{config}\n尚未验证许可可用性。")
+
     def populate_definitions(self) -> None:
         from mobo.automation.task_collection import TASK_COLLECTION, MultiOperationTaskDefinition
         from mobo.automation.template_store import list_templates
@@ -1264,6 +1305,7 @@ class AutomationPage(QWidget, AsyncMixin):
         if definition is None:
             return
         self.task_editor.load_definition(definition)
+        self.solver_path.setText(QSettings().value(self._solver_key(), ""))
         if self.multi:
             sample_dir = definition.sample_dir
             workspace = (
@@ -1290,6 +1332,7 @@ class AutomationPage(QWidget, AsyncMixin):
         self.refresh_progress()
 
     def new_template(self) -> None:
+        self.solver_path.setText("")
         self.creating_template = True
         self.definition.blockSignals(True)
         self.definition.setCurrentIndex(-1)
@@ -1367,6 +1410,7 @@ class AutomationPage(QWidget, AsyncMixin):
         self.task_editor.setEnabled(not busy)
         self.sample_range_controls.setEnabled(not busy)
         for control in (self.sample_path, self.template_path, self.workspace_path,
+                        self.solver_path, self.check_solver,
                         self.parallel, self.dry_run, self.incremental):
             control.setEnabled(not busy)
         if not busy:
@@ -1455,6 +1499,11 @@ class AutomationPage(QWidget, AsyncMixin):
         sample_range = self._sample_range()
         self._batch_control = BatchControl()
         control = self._batch_control
+        selected = self.solver_path.text()
+        fallback = QSettings().value("solverLicense/config", "")
+        dry = self.dry_run.isChecked()
+        if not dry:
+            QSettings().setValue(self._solver_key(), selected)
         self.set_busy(True, "正在执行批处理")
 
         def execute():
@@ -1498,7 +1547,7 @@ class AutomationPage(QWidget, AsyncMixin):
             return {"result": {"status": "completed"}, "task": task, "multi": False}
 
         def action():
-            with batch_scope(control):
+            with runtime_scope(control, selected, workspace, dry, fallback):
                 return execute()
 
         self.run_async(action, self._run_done, self._operation_failed)
@@ -1542,6 +1591,9 @@ class AutomationPage(QWidget, AsyncMixin):
         workspace = self.workspace_path.text()
         sample_range = self._sample_range()
         self.set_busy(True, "正在提取结果")
+        selected = self.solver_path.text()
+        fallback = QSettings().value("solverLicense/config", "")
+        dry = self.dry_run.isChecked()
 
         def action():
             if self.multi:
@@ -1560,7 +1612,11 @@ class AutomationPage(QWidget, AsyncMixin):
                 result = str(candidates[-1]) if candidates else task.result_txt_dir
             return result
 
-        self.run_async(action, self._extract_done, self._operation_failed)
+        def extract():
+            with runtime_scope(BatchControl(), selected, workspace, dry, fallback):
+                return action()
+
+        self.run_async(extract, self._extract_done, self._operation_failed)
 
     def _extract_done(self, path: str) -> None:
         self.set_busy(False)

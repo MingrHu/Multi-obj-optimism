@@ -658,17 +658,49 @@ samples = task.generate_samples(n_samples=8, include_boundaries=True)
 keys = task.prepare_keys(samples)
 ```
 
-真实计算前，按 DEFORM V11 手册 §8.4 在独立部署中配置 32 位用户引擎，
-设置 `MOBO_TC18_DEF_ARM_CTL` 指向该部署的 `DEF_ARM_CTL.COM`。未设置时沿用
-`MOBO_DEF_ARM_CTL` 或 PATH。常规任务不读取 TC18 专用配置。
-控制器目录须包含 `DEF_ARM.COM`。本机用户引擎依赖 32 位 `mpich.dll`，
-须具备匹配的 DEFORM 3D 许可、可用前处理器和可写的独立工作区。
-手册给出的 Windows 部署位置是安装树的 3D 目录。单独指定 EXE 不能替代控制器。
-独立部署应在小工况中核实控制器实际启动的引擎路径及重划分后的调用路径。
-启动前核对同目录
-`DEF_SIM.EXE` 的 SHA-256 与 `automation/solver.py` 中 TC18_ENGINE_SHA256 一致。
-工作目录中存在 64bit.DAT 或引擎不符时不启动。日志须确认 32 位运行，复算原始工况
-并核实本构及组织变量后再用于批量研究。路径检查与文件哈希无法单独证明材料子程序的物理含义。
+#### TC18 独立部署检查
+
+桌面端选择独立目录时需要下表中的程序及 DLL（不需要 DEF_ARM_CTL.COM）。
+[运行环境清单](../../src/mobo/automation/solver_runtime.py)固定辅助程序摘要。
+每批复制校验通过的文件到临时目录，直接执行 DEF_ARM.COM 调度用户引擎。
+许可配置优先使用 DEF_CFG_DIR，其次根据已有 DEFORM 安装环境变量、Windows 的 DeformLicenseServer 服务路径、系统程序目录中的 SFTC/DEFORM 定位 Configuration 目录。最后尝试本机界面保存的备用文件。
+仅使用含 ServerAddress、ServerPort 和 LMPasswordFile 三个非空字段的 DEFORM_NLM_CONF。
+自动检测无需设置系统变量，检测到多个完整配置时使用首个匹配项。
+无需搬运原机配置。目标机需要 Windows、可用的授权和对应运行库。
+
+未选择独立目录时，
+`MOBO_TC18_DEF_ARM_CTL` 仅控制 TC18 的控制器入口，未设置时仍沿用 `MOBO_DEF_ARM_CTL`
+或 PATH。前处理器单独读取 `MOBO_DEF_PRE_64`。只设置控制器路径无法隔离整条调用链。
+
+| 组件 | 用途与检查项 |
+|---|---|
+| `DEF_SIM.EXE` | 32 位用户求解器。须与 [TC18_ENGINE_SHA256](../../src/mobo/automation/solver.py) 一致。 |
+| `DEF_ARM_CTL.COM`、`DEF_ARM.COM` | 同版本批处理控制器与调度程序，均与用户引擎同目录。 |
+| `DEF_PRE_64.EXE` | KEY 与 DB 转换。前处理器的位数与用户求解器分开检查。 |
+| `mpich.dll` | 本机用户引擎需要 x86 版本。 |
+| `DEF_PRE.EXE`、`DEF_AMG.EXE`、`DEF_REM.EXE`、`DEF_LOCREM3.EXE`、`DEF_DBM.EXE`、`DEF_RDMS.EXE`、`DEF_BRK2.EXE` | 按控制器实际调用准备的辅助和重划分程序。需要用触发重划分的工况验证。 |
+| `DEFORM_NLM_CONF`、许可服务 | 指定正确的许可服务器与独立 3D 目录。需要可用的 DEFORM 3D 许可。 |
+
+以下为独立于桌面端的前处理诊断方式，需要额外配置和 DEF_ARM_CTL.COM。本仓库的[检查工具](../../tools/check_tc18_runtime.py)使用本机独立部署约定。根目录下的
+`3D` 存放程序，根目录、`3D` 和 `Configuration` 各有一份 `DEFORM_NLM_CONF`，
+其中 `DEFORM3_DIR` 指向该独立 3D 目录。根目录下的 `sha256.json` 记录已核实来源的
+文件相对路径及 SHA-256 小写十六进制摘要。清单用于发现后续替换，应与受信副本分开备份。
+校验失败时先追查文件来源，禁止用待查文件直接刷新基准。程序、配置和工况数据仅保存在本机。
+
+```powershell
+python tools/check_tc18_runtime.py .tools/tc18_x86/3D
+python tools/check_tc18_runtime.py .tools/tc18_x86/3D --key data/AUTO/single/tc18-x86-isolated-trial/input_keys/tc18-key0.KEY
+```
+
+第二条命令使用本机试算任务的初态 KEY，在 `quality-reports` 的新目录中仅将副本的
+`NSTEP` 和 `STPINC` 调为 1。检查工具只启动独立前处理器，保留 `pre.txt` 和生成的 DB。
+即使进程正常退出，出现 `License Error` 或缺少非空 DB 也判为失败。
+
+求解验收另需记录控制器实际启动的引擎路径、位数与摘要，以及重划分后再次启动的路径。
+工作目录存在 `64bit.DAT` 或引擎摘要不符时禁止运行。单步试算只验证运行链路。
+正式计算前须复算原始工况，验证合模终态、本构及组织变量。路径和摘要无法证明材料子程序的物理含义。
+
+#### 批处理验收与输出
 
 批处理校验本轮 LOG 的结束标志和 MSG 更新。异常停止、步号不一致等致命错误优先于结束标志。
 求解或增量提取失败时，调度器等待已调度的任务结束，在进度文件记录失败路径并报告失败。

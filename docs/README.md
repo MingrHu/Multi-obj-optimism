@@ -26,4 +26,4 @@
 | 本机仿真任务 | [automation](../src/mobo/automation) | [自动化测试](../tests/unit/automation) |
 | 分层与质量工具 | [架构说明](ARCHITECTURE.md)、[质量检查入口](../tools/README.md) | [分层契约](../tests/unit/test_architecture.py)、[工具测试](../tests/unit/tools) |
 
-尚未实施的界面需求见[代理模型工作台待评估需求](plans/surrogate_workbench.md)。
+待评估方案见[代理模型工作台](plans/surrogate_workbench.md)。独立求解器见[部署说明](deform/DEFORM_KEY_KEYWORDS.md#tc18-独立部署检查)和[验收范围](plans/isolated_solver.md)。

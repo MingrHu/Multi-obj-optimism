@@ -1,5 +1,11 @@
 # 仓库维护工具
 
+## TC18 独立环境检查
+
+在已安装本仓库的 Python 环境中，执行 `python tools/check_tc18_runtime.py .tools/tc18_x86/3D`
+检查本机独立副本。添加 `--key <参数化初态KEY>` 可在 Windows 上检查许可与 KEY 转 DB。
+工具不启动求解器。目录结构、依赖和验收条件见[独立部署检查](../docs/deform/DEFORM_KEY_KEYWORDS.md#tc18-独立部署检查)。
+
 ## 文档一致性检查
 
 ```bash
