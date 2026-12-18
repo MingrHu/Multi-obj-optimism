@@ -57,6 +57,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QProgressBar,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QStackedWidget,
     QStyledItemDelegate,
@@ -72,7 +73,9 @@ from PySide6.QtWidgets import (
 from matplotlib import font_manager
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
+from matplotlib.ticker import MaxNLocator
 
+from . import APP_NAME
 from .core import (
     ApiClient,
     finite_float,
@@ -103,8 +106,25 @@ from .ui_helpers import HelpButton, configure_scrollable_tabs
 
 from mobo.automation.execution_control import BatchControl, batch_scope, check_stopped, stop_all_batches
 
+
+WORKBENCH_TITLE = "锻造工艺优化工作台"
+PAGES = (
+    ("工作台概览", "dashboard"),
+    ("单工步计算", "single"),
+    ("多工步批处理", "multi"),
+    ("代理模型", "models"),
+    ("优化中心", "optimization"),
+    ("结果分析", "results"),
+)
+
+
+def page_icon(index: int) -> QIcon:
+    return QIcon(ui_asset_path(f"nav_{PAGES[index][1]}.svg"))
+
+
 def card(
     title: str | None = None, help_text: str | None = None,
+    *, actions: tuple[QPushButton, ...] = (),
 ) -> tuple[QFrame, QVBoxLayout]:
     frame = QFrame()
     frame.setObjectName("Card")
@@ -128,22 +148,29 @@ def card(
         label.setObjectName("Section")
         heading.addWidget(label)
         if help_text:
-            heading.addWidget(HelpButton(title, help_text, frame))
+            heading.addWidget(HelpButton(label.text(), help_text, frame))
         heading.addStretch()
+        for action in actions:
+            heading.addWidget(action)
         layout.addWidget(header)
     return frame, layout
 
 
-def page_header(title: str, subtitle: str) -> QVBoxLayout:
-    layout = QVBoxLayout()
+def task_selector() -> QComboBox:
+    combo = QComboBox()
+    combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    combo.currentTextChanged.connect(combo.setToolTip)
+    return combo
+
+
+def page_header(title: str, help_text: str) -> QHBoxLayout:
+    layout = QHBoxLayout()
     heading = QLabel(title)
     heading.setObjectName("Title")
-    detail = QLabel(subtitle)
-    detail.setObjectName("Subtitle")
-    detail.setWordWrap(True)
     layout.addWidget(heading)
-    layout.addWidget(detail)
-    layout.setSpacing(3)
+    layout.addWidget(HelpButton(title, help_text))
+    layout.addStretch()
+    layout.setSpacing(8)
     return layout
 
 
@@ -230,6 +257,7 @@ class PathPicker(QWidget):
         layout.setSpacing(7)
         self.edit = QLineEdit()
         self.edit.setPlaceholderText(placeholder)
+        self.edit.textChanged.connect(self.edit.setToolTip)
         self.edit.textChanged.connect(self.changed)
         self.button = QToolButton()
         self.button.setText("选择文件夹" if directory else "选择文件")
@@ -343,13 +371,13 @@ class Scatter3DCanvas(FigureCanvasQTAgg):
             depthshade=False,
         )
         self.axes.set_xlabel(
-            labels[0], color=theme.muted, labelpad=7, fontproperties=self.font_properties
+            labels[0], color=theme.muted, labelpad=10, fontproperties=self.font_properties
         )
         self.axes.set_ylabel(
-            labels[1], color=theme.muted, labelpad=7, fontproperties=self.font_properties
+            labels[1], color=theme.muted, labelpad=10, fontproperties=self.font_properties
         )
         self.axes.set_zlabel(
-            labels[2], color=theme.muted, labelpad=7, fontproperties=self.font_properties
+            labels[2], color=theme.muted, labelpad=14, fontproperties=self.font_properties
         )
         self.figure.set_facecolor(theme.plot)
         self.axes.tick_params(colors=theme.muted, labelsize=8)
@@ -357,6 +385,7 @@ class Scatter3DCanvas(FigureCanvasQTAgg):
         self.axes.set_box_aspect((1.0, 1.0, 0.82), zoom=0.78)
         self.axes.grid(True, color=theme.grid, linewidth=0.6)
         for axis in (self.axes.xaxis, self.axes.yaxis, self.axes.zaxis):
+            axis.set_major_locator(MaxNLocator(nbins=4))
             axis.pane.set_facecolor(theme.plot)
             axis.pane.set_edgecolor(theme.grid)
         self.axes.view_init(elev=self._base_view[0], azim=self._base_view[1])
@@ -919,67 +948,46 @@ class DashboardPage(QWidget, AsyncMixin):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 20, 22, 20)
         layout.setSpacing(18)
-        layout.addLayout(page_header("工程工作台", "从样本设计到代理模型与多目标优化，在一个工作区中完成。"))
+        layout.addLayout(page_header(
+            PAGES[0][0], "从仿真生成样本，或直接在代理模型中导入已有训练数据。"
+        ))
 
-        metrics = QHBoxLayout()
-        for value, label in (
-            ("2 种", "DEFORM 批处理方式"),
-            ("5 个", "代理模型"),
-            ("3 种", "优化模式"),
-            ("3 类", "结果图表"),
-        ):
-            frame = QFrame()
-            frame.setObjectName("StatCard")
-            inner = QVBoxLayout(frame)
-            metric = QLabel(value)
-            metric.setObjectName("Metric")
-            caption = QLabel(label)
-            caption.setObjectName("Caption")
-            inner.addWidget(metric)
-            inner.addWidget(caption)
-            metrics.addWidget(frame)
-        layout.addLayout(metrics)
-
-        flow, flow_layout = card("推荐工作流")
-        row = QHBoxLayout()
-        steps = [
-            ("01", "设计样本", "设置参数边界并生成 LHS / 全因子样本", 1),
-            ("02", "批量求解", "选择单工步或多工步，监控每个样本", 2),
-            ("03", "训练模型", "对比 PRG、SVR、RF、KM 与 DNN 评分", 3),
-            ("04", "优化分析", "运行 NSGA-II / PPO 并交互查看结果", 4),
+        sections = [
+            ("本机仿真", [
+                (1, "设置参数范围，生成样本与 KEY 文件，分批求解并提取结果。"),
+                (2, "逐工步配置模板与材料继承，连续求解并跟踪各工步进度。"),
+            ]),
+            ("建模与优化", [
+                (3, "按输出训练模型、比较评分并验证预测结果。"),
+                (4, "配置目标函数与约束，查看收敛曲线。"),
+                (5, "查看本地数据或历史结果，绘图并导出表格。"),
+            ]),
         ]
-        for index, name, detail, target in steps:
-            step = QFrame()
-            step.setObjectName("StatCard")
-            step.setFixedHeight(180)
-            box = QVBoxLayout(step)
-            number = QLabel(index)
-            number.setObjectName("StepNumber")
-            title = QLabel(name)
-            title.setObjectName("Section")
-            desc = QLabel(detail)
-            desc.setObjectName("Caption")
-            desc.setWordWrap(True)
-            open_button = QPushButton("打开")
-            open_button.clicked.connect(partial(self.navigate.emit, target))
-            box.addWidget(number)
-            box.addWidget(title)
-            box.addWidget(desc)
-            box.addStretch()
-            box.addWidget(open_button)
-            row.addWidget(step)
-        flow_layout.addLayout(row)
-        layout.addWidget(flow)
+        for title, entries in sections:
+            help_text = (
+                "实际求解需要在 Windows 上安装 DEFORM。首次运行可先用“演练模式”核对样本、KEY 文件和任务拆分。"
+                if title == "本机仿真" else None
+            )
+            panel, content = card(title, help_text)
+            row = QHBoxLayout()
+            row.setSpacing(16)
+            for index, description in entries:
+                column = QVBoxLayout()
+                column.setSpacing(8)
+                button = QPushButton(page_icon(index), PAGES[index][0])
+                button.setObjectName("WorkspaceLink")
+                button.setIconSize(QSize(20, 20))
+                button.clicked.connect(partial(self.navigate.emit, index))
+                detail = QLabel(description)
+                detail.setObjectName("Subtitle")
+                detail.setWordWrap(True)
+                column.addWidget(button)
+                column.addWidget(detail)
+                column.addStretch()
+                row.addLayout(column, 1)
+            content.addLayout(row)
+            layout.addWidget(panel)
 
-        note, note_layout = card("运行提示")
-        note_label = QLabel(
-            "真实 DEFORM 求解仅在已安装 DEFORM 的 Windows 计算机上可用。首次配置建议先启用“演练模式”，"
-            "核对样本、KEY 文件和任务拆分，再启动实际批处理。"
-        )
-        note_label.setWordWrap(True)
-        note_label.setObjectName("Subtitle")
-        note_layout.addWidget(note_label)
-        layout.addWidget(note)
         layout.addStretch()
 
 
@@ -1012,7 +1020,12 @@ class AutomationPage(QWidget, AsyncMixin):
         layout.setContentsMargins(0, 0, 8, 4)
         layout.setSpacing(16)
 
-        setup, setup_layout = card("1 · 任务定义")
+        setup, setup_layout = card(
+            "1 · 任务定义",
+            "选择内置预设后可另存为用户模板，也可以新建模板。任务 ID 用于工作区目录，"
+            "可使用英文、数字、点、下划线和短横线。\n\n"
+            "参数上下限相同表示固定值。多个作用对象用英文逗号分隔。"
+        )
         grid = QGridLayout()
         grid.setColumnStretch(1, 1)
         grid.setHorizontalSpacing(12)
@@ -1021,6 +1034,7 @@ class AutomationPage(QWidget, AsyncMixin):
         self.definition.currentIndexChanged.connect(self.load_definition)
         grid.addWidget(QLabel("配置预设"), 0, 0)
         definition_row = QHBoxLayout()
+        definition_row.setSpacing(8)
         definition_row.addWidget(self.definition, 1)
         self.new_template_button = QPushButton("新建模板")
         self.new_template_button.clicked.connect(self.new_template)
@@ -1098,12 +1112,12 @@ class AutomationPage(QWidget, AsyncMixin):
         range_layout.addWidget(self.sample_start)
         range_layout.addWidget(QLabel("结束编号"))
         range_layout.addWidget(self.sample_end)
-        range_layout.addWidget(QLabel("从1开始，包含两端；不勾选则处理全部样本"))
+        range_layout.addWidget(HelpButton(
+            "指定样本范围",
+            "样本编号从 1 开始，包含起始和结束编号。未勾选时处理全部样本。\n\n"
+            "例如第二批 100 条填 101 到 200。范围同时用于生成 KEY、求解、提取和进度查询，抽样仍生成完整文件。"
+        ))
         range_layout.addStretch()
-        self.sample_range_controls.setToolTip(
-            "例如300条样本：前100条填1～100，第二批填101～200。"
-            "范围同时用于生成KEY、求解、提取和进度查询；抽样仍生成完整文件。"
-        )
         self.sample_range_controls.setVisible(not multi)
         self.limit_sample_range.toggled.connect(self._sample_range_changed)
         self.sample_start.valueChanged.connect(self._sample_range_changed)
@@ -1131,6 +1145,7 @@ class AutomationPage(QWidget, AsyncMixin):
         set_status(self.status_label, "not_started")
         self.stage_label = QLabel("等待配置")
         self.stage_label.setObjectName("Subtitle")
+        self.stage_label.setWordWrap(True)
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
         status_row.addWidget(self.status_label)
@@ -1724,14 +1739,15 @@ class ModelPage(QWidget, AsyncMixin):
         layout = QVBoxLayout(body)
         layout.setContentsMargins(22, 20, 22, 20)
         layout.setSpacing(16)
-        layout.addLayout(page_header("代理模型工作台", "选择训练数据与模型族，后台训练并对比模型评价结果。"))
+        layout.addLayout(page_header("代理模型工作台", "选择或新建 DOE，加载数据后编辑字段。逐个输出选择候选模型并设置参数，训练结束后可对比评分和测试预测。"))
 
         split = QHBoxLayout()
         config, config_layout = card("训练配置")
-        self.doe_id = QComboBox()
+        config_layout.setSpacing(9)
+        self.doe_id = task_selector()
         self.doe_id.setObjectName("TaskSelector")
         self.doe_id.setEditable(False)
-        self.doe_id.setPlaceholderText("请选择已有 DOE 任务")
+        self.doe_id.setPlaceholderText("选择 DOE 任务")
         self.doe_id.activated.connect(lambda _index: self._doe_selected())
         self.refresh_doe_button = QPushButton("刷新 DOE")
         self.refresh_doe_button.clicked.connect(self.refresh_does)
@@ -1751,7 +1767,7 @@ class ModelPage(QWidget, AsyncMixin):
         doe_row.addWidget(self.refresh_doe_button)
         config_layout.addLayout(doe_row)
         training_run_row = QHBoxLayout()
-        self.training_run = QComboBox()
+        self.training_run = task_selector()
         self.training_run.setPlaceholderText("当前 / 最新训练轮次")
         self.training_run.activated.connect(self._training_run_selected)
         training_run_row.addWidget(QLabel("训练历史"))
@@ -1769,20 +1785,17 @@ class ModelPage(QWidget, AsyncMixin):
             self,
         ))
         dataset_heading.addStretch()
+        self.demo_button = QPushButton("生成并载入演示数据")
+        self.demo_button.clicked.connect(self.load_demo_dataset)
+        dataset_heading.addWidget(self.demo_button)
         config_layout.addLayout(dataset_heading)
         config_layout.addWidget(self.dataset)
-        dataset_actions = QHBoxLayout()
-        dataset_actions.addStretch()
-        self.demo_button = QPushButton("生成并载入演示数据")
-        self.demo_button.setMinimumWidth(176)
-        self.demo_button.clicked.connect(self.load_demo_dataset)
-        dataset_actions.addWidget(self.demo_button)
-        config_layout.addLayout(dataset_actions)
         self.data_quality = QLabel("尚未加载训练数据")
         self.data_quality.setObjectName("Caption")
         self.data_quality.setWordWrap(True)
         config_layout.addWidget(self.data_quality)
         input_row = QHBoxLayout()
+        input_row.setSpacing(8)
         self.input_count = QSpinBox()
         self.input_count.setRange(1, 999)
         self.input_count.setValue(2)
@@ -1793,16 +1806,16 @@ class ModelPage(QWidget, AsyncMixin):
         self.folds.setValue(5)
         input_row.addWidget(QLabel("默认输入列数"))
         input_row.addWidget(self.input_count)
-        input_row.addSpacing(12)
         input_row.addWidget(QLabel("评价划分数"))
         input_row.addWidget(self.folds)
-        self.edit_fields_button = QPushButton("编辑字段名称与角色")
+        self.edit_fields_button = QPushButton("编辑字段")
+        self.edit_fields_button.setToolTip("修改字段名称与输入、输出角色")
         self.edit_fields_button.clicked.connect(self.edit_fields)
         input_row.addWidget(self.edit_fields_button)
         input_row.addWidget(HelpButton(
             "字段与评价设置",
             "“默认输入列数”会把前 N 列设为输入，也可通过"
-            "“编辑字段名称与角色”逐列调整。\n\n"
+            "“编辑字段”逐列调整名称与角色。修改后请保存 DOE 配置。\n\n"
             "评价划分数为 1 时，执行一次固定随机种子的留出评价："
             "80% 样本训练，20% 样本测试。\n\n"
             "评价划分数不小于 2 时，执行 K 折交叉验证：每次使用 1 折测试，"
@@ -1811,11 +1824,11 @@ class ModelPage(QWidget, AsyncMixin):
         ))
         input_row.addStretch()
         config_layout.addLayout(input_row)
-        self.schema_summary = QLabel("加载数据后可定义输入参数和输出目标")
+        self.schema_summary = QLabel()
         self.schema_summary.setObjectName("Caption")
         self.schema_summary.setWordWrap(True)
         config_layout.addWidget(self.schema_summary)
-        self.save_hint = QLabel("字段名称、输入/输出角色或数据变化后，请保存到当前 DOE。")
+        self.save_hint = QLabel()
         self.save_hint.setObjectName("Caption")
         self.save_hint.setWordWrap(True)
         config_layout.addWidget(self.save_hint)
@@ -1824,12 +1837,16 @@ class ModelPage(QWidget, AsyncMixin):
         model_heading.addWidget(HelpButton(
             "逐输出训练模型",
             "每个输出目标都独立保存候选模型和超参数。"
-            "先切换到对应输出标签，再勾选模型并设置参数。\n\n"
+            "先切换到对应输出标签，再勾选模型并设置参数。未填写的参数使用后端默认值。\n\n"
             "输出较多或名称较长时，可用标签栏右侧箭头或鼠标滚轮"
             "水平切换；悬停标签可查看完整输出名称。",
             self,
         ))
         model_heading.addStretch()
+        self.parameter_error = QLabel("参数加载失败，可重试或使用默认值")
+        self.parameter_error.setObjectName("Caption")
+        self.parameter_error.hide()
+        model_heading.addWidget(self.parameter_error)
         config_layout.addLayout(model_heading)
         self.model_target_tabs = configure_scrollable_tabs(QTabWidget())
         self.model_target_tabs.currentChanged.connect(self._model_target_changed)
@@ -1858,11 +1875,12 @@ class ModelPage(QWidget, AsyncMixin):
         split.addWidget(config, 5)
 
         status, status_layout = card("训练状态")
-        status.setMinimumWidth(310)
+        status.setMinimumWidth(275)
         self.status_label = QLabel()
         set_status(self.status_label, "not_started")
         self.stage_label = QLabel("阶段：未开始")
         self.stage_label.setObjectName("Subtitle")
+        self.stage_label.setWordWrap(True)
         self.updated_label = QLabel("最近更新：—")
         self.updated_label.setObjectName("Caption")
         self.training_record_hint = QLabel("")
@@ -1929,6 +1947,7 @@ class ModelPage(QWidget, AsyncMixin):
         score_layout.addWidget(self.score_chart)
         self.score_detail = QLabel("悬停查看分数；点击输出变量查看各模型对比")
         self.score_detail.setObjectName("Caption")
+        self.score_detail.setWordWrap(True)
         self.score_detail.setAlignment(Qt.AlignmentFlag.AlignCenter)
         score_layout.addWidget(self.score_detail)
         tabs.addTab(score_widget, "模型评分对比")
@@ -2001,6 +2020,7 @@ class ModelPage(QWidget, AsyncMixin):
         if self.hyperparameters_loading:
             return
         self.hyperparameters_loading = True
+        self.parameter_error.hide()
         self.hyperparameters_error = ""
         self._refresh_model_parameter_buttons()
         self.run_async(
@@ -2033,9 +2053,8 @@ class ModelPage(QWidget, AsyncMixin):
         self.pending_model_configuration = None
         self.hyperparameter_catalog = {}
         self._refresh_model_parameter_buttons()
-        self.save_hint.setText(
-            f"超参数定义加载失败：{message}；可点击“参数（重试）”重新加载，默认训练仍可使用。"
-        )
+        self.parameter_error.setToolTip(message)
+        self.parameter_error.show()
 
     def _refresh_model_parameter_buttons(self, _checked: bool | None = None) -> None:
         for target, controls in self.target_model_controls.items():
@@ -2126,18 +2145,9 @@ class ModelPage(QWidget, AsyncMixin):
         for target in outputs:
             page = QWidget()
             page_layout = QVBoxLayout(page)
-            page_layout.setContentsMargins(12, 12, 12, 12)
-            model_controls_heading = QHBoxLayout()
-            model_controls_heading.addWidget(QLabel("候选模型与参数"))
-            model_controls_heading.addWidget(HelpButton(
-                f"输出“{target}”的模型设置",
-                "勾选要训练的候选模型，再点击对应的“参数”按钮"
-                "设置该输出下的独立超参数。未填写的参数使用后端默认值。",
-                page,
-            ))
-            model_controls_heading.addStretch()
-            page_layout.addLayout(model_controls_heading)
+            page_layout.setContentsMargins(8, 8, 8, 8)
             model_grid = QGridLayout()
+            model_grid.setHorizontalSpacing(6)
             checkboxes: dict[str, QCheckBox] = {}
             buttons: dict[str, QPushButton] = {}
             selected = self.target_model_selections[target]
@@ -2152,6 +2162,7 @@ class ModelPage(QWidget, AsyncMixin):
                     checkbox, 0, column, Qt.AlignmentFlag.AlignCenter
                 )
                 button = QPushButton("参数（默认）")
+                button.setObjectName("ModelParameter")
                 button.setToolTip(
                     f"设置输出“{target}”使用 {family} 时的超参数。"
                 )
@@ -2230,7 +2241,6 @@ class ModelPage(QWidget, AsyncMixin):
         schema = self.hyperparameter_catalog.get(family)
         if not schema:
             self.pending_model_configuration = (target, family)
-            self.save_hint.setText("正在重新加载代理模型超参数定义…")
             self.load_hyperparameter_catalog()
             return
         params = self.target_model_params.setdefault(
@@ -2432,8 +2442,9 @@ class ModelPage(QWidget, AsyncMixin):
         self.dataset.edit.clear()
         self.dataset.edit.blockSignals(False)
         self.data_quality.setText("尚未加载训练数据")
-        self.schema_summary.setText("加载数据后可定义输入参数和输出目标")
-        self.save_hint.setText("字段名称、输入/输出角色或数据变化后，请保存到当前 DOE。")
+        self.schema_summary.clear()
+        self.schema_summary.setToolTip("")
+        self.save_hint.clear()
         self.save_button.setText("保存 DOE 配置")
         self._populate_inference_panel([], [], [])
 
@@ -2543,9 +2554,9 @@ class ModelPage(QWidget, AsyncMixin):
     def _update_schema_summary(self) -> None:
         inputs = [name for name, role in zip(self.headers, self.field_roles, strict=True) if role == "input"]
         outputs = [name for name, role in zip(self.headers, self.field_roles, strict=True) if role == "output"]
-        self.schema_summary.setText(
-            f"输入参数（{len(inputs)}）：{', '.join(inputs) or '未定义'}  ·  "
-            f"输出目标（{len(outputs)}）：{', '.join(outputs) or '未定义'}"
+        self.schema_summary.setText(f"输入参数 {len(inputs)} 个 · 输出目标 {len(outputs)} 个")
+        self.schema_summary.setToolTip(
+            f"输入参数：{', '.join(inputs) or '未定义'}\n输出目标：{', '.join(outputs) or '未定义'}"
         )
         self._sync_model_targets()
         self._refresh_training_actions()
@@ -3723,7 +3734,7 @@ class OptimizationPage(QWidget, AsyncMixin):
         layout = QVBoxLayout(body)
         layout.setContentsMargins(22, 20, 22, 20)
         layout.setSpacing(16)
-        layout.addLayout(page_header("优化中心", "配置单目标、多目标 NSGA-II 或强化学习 PPO，并跟踪执行状态。"))
+        layout.addLayout(page_header("优化中心", "选择 DOE 和已完成的训练轮次，确认各输出使用的代理模型，再设置目标函数、约束和设计变量边界。"))
 
         top = QHBoxLayout()
         config, config_layout = card("优化配置")
@@ -3731,7 +3742,7 @@ class OptimizationPage(QWidget, AsyncMixin):
         form.setHorizontalSpacing(12)
         form.setVerticalSpacing(10)
         form.setColumnStretch(1, 1)
-        self.doe_id = QComboBox()
+        self.doe_id = task_selector()
         self.doe_id.setObjectName("TaskSelector")
         self.doe_id.setEditable(False)
         self.doe_id.setPlaceholderText("请选择已有 DOE 任务")
@@ -3745,7 +3756,7 @@ class OptimizationPage(QWidget, AsyncMixin):
         self.algorithm.addItem("NSGA-II 遗传算法", "nsga2")
         self.refresh_doe_button = QPushButton("刷新 DOE")
         self.refresh_doe_button.clicked.connect(self.refresh_does)
-        self.training_run = QComboBox()
+        self.training_run = task_selector()
         self.training_run.setPlaceholderText("请选择已完成训练轮次")
         self.training_run.activated.connect(self._optimization_training_run_selected)
         self.model_selection_button = QPushButton("请先选择训练轮次")
@@ -3772,7 +3783,7 @@ class OptimizationPage(QWidget, AsyncMixin):
         )
         form.addWidget(self.optimization_model_help, 2, 3)
         form.addWidget(QLabel("优化模式"), 3, 0)
-        form.addWidget(self.mode, 3, 1)
+        form.addWidget(self.mode, 3, 1, 1, 2)
         form.addWidget(HelpButton(
             "优化模式",
             "多目标优化保留 Pareto 折中解；单目标优化按权重合成"
@@ -3780,7 +3791,7 @@ class OptimizationPage(QWidget, AsyncMixin):
             self,
         ), 3, 3)
         form.addWidget(QLabel("优化算法"), 4, 0)
-        form.addWidget(self.algorithm, 4, 1)
+        form.addWidget(self.algorithm, 4, 1, 1, 2)
         form.addWidget(HelpButton(
             "优化算法",
             "NSGA-II 用于单目标和多目标遗传优化；"
@@ -3790,7 +3801,7 @@ class OptimizationPage(QWidget, AsyncMixin):
         self.algorithm_parameter_button = QPushButton("设置参数（默认）")
         self.algorithm_parameter_button.clicked.connect(self.open_algorithm_parameters)
         form.addWidget(QLabel("算法参数"), 5, 0)
-        form.addWidget(self.algorithm_parameter_button, 5, 1)
+        form.addWidget(self.algorithm_parameter_button, 5, 1, 1, 2)
         form.addWidget(HelpButton(
             "算法参数",
             "NSGA-II：种群规模控制每代保留的候选数，子代数量控制"
@@ -3946,18 +3957,19 @@ class OptimizationPage(QWidget, AsyncMixin):
         # Widget aliases used by desktop integrations
         self.population = self.ga_population
         self.generations = self.ga_generations
-        self.schema_hint = QLabel("请选择已有 DOE；目标函数和设计变量将从该任务的训练记录加载。")
+        self.schema_hint = QLabel("选择 DOE 后可加载训练轮次。")
         self.schema_hint.setObjectName("Caption")
         self.schema_hint.setWordWrap(True)
         config_layout.addWidget(self.schema_hint)
         self._refresh_algorithm_parameter_summary()
-        top.addWidget(config, 1)
+        top.addWidget(config, 3)
 
         status, status_layout = card("任务状态")
         self.status_label = QLabel()
         set_status(self.status_label, "not_started")
         self.stage_label = QLabel("阶段：未开始")
         self.stage_label.setObjectName("Subtitle")
+        self.stage_label.setWordWrap(True)
         self.updated_label = QLabel("最近更新：—")
         self.updated_label.setObjectName("Caption")
         self.progress = QProgressBar()
@@ -3981,7 +3993,7 @@ class OptimizationPage(QWidget, AsyncMixin):
         buttons.addStretch()
         status_layout.addLayout(buttons)
         status_layout.addStretch()
-        top.addWidget(status, 1)
+        top.addWidget(status, 2)
         layout.addLayout(top)
 
         tables = QHBoxLayout()
@@ -4021,7 +4033,7 @@ class OptimizationPage(QWidget, AsyncMixin):
             lambda: (page := self_ref()) and page._on_objective_panel_changed()
         )
         objective_layout.addWidget(self.objective_panel)
-        tables.addWidget(objective_card, 1)
+        tables.addWidget(objective_card, 2)
         variable_card, variable_layout = card(
             "设计变量与边界",
             "设计变量必须是训练时的输入字段。上下界默认来自该训练"
@@ -4147,7 +4159,7 @@ class OptimizationPage(QWidget, AsyncMixin):
         if not doe_id:
             self.set_schema({})
             self.optimization_state = "not_started"
-            self.schema_hint.setText("请选择已有 DOE；目标函数和设计变量将从该任务的训练记录加载。")
+            self.schema_hint.setText("选择 DOE 后可加载训练轮次。")
             self._refresh_optimization_actions()
             return
         self.set_schema({})
@@ -4885,9 +4897,16 @@ class ResultsPage(QWidget, AsyncMixin):
         self.history_rows: list[list[Any]] = []
         self.history_run_ids: list[str] = []
         self.selected_run_id = ""
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 20, 22, 20)
-        layout.setSpacing(16)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        body = QWidget()
+        scroll.setWidget(body)
+        outer.addWidget(scroll)
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setSpacing(12)
         header = QHBoxLayout()
         header.addLayout(page_header("结果分析", "任意选择输入或输出字段，创建二维或三维图表并与原始数据对照。"), 1)
         open_button = QPushButton("打开本地数据")
@@ -4898,10 +4917,11 @@ class ResultsPage(QWidget, AsyncMixin):
         header.addWidget(export_button)
         layout.addLayout(header)
 
-        task_card, task_layout = card("从已完成任务加载")
+        task_card, task_layout = card()
+        task_layout.setSpacing(8)
         task_row = QHBoxLayout()
-        self.result_task = QComboBox()
-        self.result_task.setMinimumWidth(280)
+        self.result_task = task_selector()
+        self.result_task.setMinimumWidth(180)
         self.result_task.setPlaceholderText("刷新后选择已完成的优化任务")
         self.result_task.currentIndexChanged.connect(self._result_task_changed)
         self.refresh_tasks_button = QPushButton("刷新任务")
@@ -4914,41 +4934,46 @@ class ResultsPage(QWidget, AsyncMixin):
         self.open_history_button.clicked.connect(self.open_history_window)
         self.open_history_button.setEnabled(False)
         task_row.addWidget(QLabel("优化任务"))
+        task_row.addWidget(HelpButton(
+            "优化任务", "选择任务后自动加载最近一次成功的结果。点击“查看运行历史”，可双击其他已完成的版本切换结果。"
+        ))
         task_row.addWidget(self.result_task, 1)
         task_row.addWidget(self.refresh_tasks_button)
         task_row.addWidget(self.open_history_button)
         task_row.addWidget(self.load_task_button)
         task_layout.addLayout(task_row)
-        self.task_hint = QLabel("直接从后端优化目录读取资源，无需手动查找本地结果文件。")
+        self.task_hint = QLabel()
         self.task_hint.setObjectName("Caption")
         self.task_hint.setWordWrap(True)
         task_layout.addWidget(self.task_hint)
 
         layout.addWidget(task_card)
-
-        controls, controls_layout = card()
-        type_row = QHBoxLayout()
+        axis_row = QHBoxLayout()
+        axis_row.setSpacing(8)
         self.style = QComboBox()
         self.style.addItem("二维散点图", "scatter")
         self.style.addItem("二维折线图", "line")
         self.style.addItem("二维柱状图", "bar")
         self.style.addItem("三维散点图", "scatter3d")
         self.style.currentIndexChanged.connect(self._chart_type_changed)
-        self.chart_hint = QLabel("所有数值列均可作为坐标轴，不区分输入工艺参数与输出目标。")
+        self.chart_hint = QLabel()
         self.chart_hint.setObjectName("Caption")
-        type_row.addWidget(QLabel("图表类型"))
-        type_row.addWidget(self.style)
-        type_row.addSpacing(12)
-        type_row.addWidget(self.chart_hint, 1)
-        controls_layout.addLayout(type_row)
-
-        axis_row = QHBoxLayout()
+        self.chart_hint.setWordWrap(True)
+        self.chart_hint.hide()
+        axis_row.addWidget(QLabel("图表类型"))
+        axis_row.addWidget(HelpButton(
+            "图表与坐标轴", "任意有效数值列都可作为坐标轴。选择字段后点击“更新图表”。\n\n"
+            "大数据绘图会限制显示点数，表格和导出保留全部数据。"
+        ))
+        axis_row.addWidget(self.style)
         self.x_field = QComboBox()
         self.y_field = QComboBox()
         self.z_label = QLabel("Z 轴")
         self.z_field = QComboBox()
         for field in (self.x_field, self.y_field, self.z_field):
-            field.setMinimumWidth(130)
+            field.setMinimumWidth(100)
+            field.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            field.currentTextChanged.connect(field.setToolTip)
         update = QPushButton("更新图表")
         update.setObjectName("Primary")
         update.clicked.connect(self.update_chart)
@@ -4959,21 +4984,17 @@ class ResultsPage(QWidget, AsyncMixin):
         axis_row.addWidget(self.z_label)
         axis_row.addWidget(self.z_field, 1)
         axis_row.addWidget(update)
-        controls_layout.addLayout(axis_row)
-        self.plot_status = QLabel("图表会按数据量自动抽样，原始表格始终保留全部数据。")
+        task_layout.addLayout(axis_row)
+        task_layout.addWidget(self.chart_hint)
+        self.plot_status = QLabel()
         self.plot_status.setObjectName("Caption")
-        controls_layout.addWidget(self.plot_status)
-        layout.addWidget(controls)
+        self.plot_status.setWordWrap(True)
         split = QHBoxLayout()
         table_card, table_layout = card("原始表格")
         self.table = VirtualDataTable()
         self.table.setToolTip("字段较多时可横向滚动；拖动表头分隔线可调整列宽。")
         table_layout.addWidget(self.table)
-        split.addWidget(table_card, 3)
-        chart_card, chart_layout = card("可视化")
-        zoom_row = QHBoxLayout()
-        zoom_hint = QLabel("双击可单独查看；滚轮或框选可缩放二维图，三维图可拖动旋转。")
-        zoom_hint.setObjectName("Caption")
+        split.addWidget(table_card, 2)
         zoom_in = QPushButton("放大")
         zoom_out = QPushButton("缩小")
         zoom_reset = QPushButton("重置视图")
@@ -4982,16 +5003,18 @@ class ResultsPage(QWidget, AsyncMixin):
         zoom_out.clicked.connect(lambda: self.zoom_chart(0.8))
         zoom_reset.clicked.connect(self.reset_chart_zoom)
         self.open_chart_button.clicked.connect(self.open_chart_window)
-        zoom_row.addWidget(zoom_hint, 1)
-        zoom_row.addWidget(zoom_in)
-        zoom_row.addWidget(zoom_out)
-        zoom_row.addWidget(zoom_reset)
-        zoom_row.addWidget(self.open_chart_button)
-        chart_layout.addLayout(zoom_row)
+        chart_card, chart_layout = card(
+            "可视化", "二维图可用滚轮或框选缩放，双击可单独查看。三维图可拖动旋转、滚轮缩放。"
+            "点击“重置视图”恢复初始范围。",
+            actions=(zoom_in, zoom_out, zoom_reset, self.open_chart_button),
+        )
         self.chart_stack = QStackedWidget()
+        # Qt Charts reports the previous canvas size after a window resize.
+        self.chart_stack.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+        self.chart_stack.setMinimumHeight(300)
         self.chart = ZoomableChartView()
         self.chart.setRenderHint(QPainter.RenderHint.Antialiasing)
-        self.chart.setMinimumWidth(450)
+        self.chart.setMinimumSize(420, 275)
         self.chart.double_clicked.connect(self.open_chart_window)
         self.chart_stack.addWidget(self.chart)
         self.scatter3d: Scatter3DCanvas | None = None
@@ -5000,8 +5023,9 @@ class ResultsPage(QWidget, AsyncMixin):
         self.three_d_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.three_d_placeholder.setObjectName("Subtitle")
         self.chart_stack.addWidget(self.three_d_placeholder)
-        chart_layout.addWidget(self.chart_stack)
-        split.addWidget(chart_card, 2)
+        chart_layout.addWidget(self.chart_stack, 1)
+        chart_layout.addWidget(self.plot_status)
+        split.addWidget(chart_card, 3)
         layout.addLayout(split, 1)
         self._chart_type_changed()
         self._empty_chart()
@@ -5324,12 +5348,8 @@ class ResultsPage(QWidget, AsyncMixin):
         self.x_field.addItems(plottable)
         self.y_field.addItems(plottable)
         self.z_field.addItems(plottable)
-        if excluded:
-            self.chart_hint.setText(
-                "坐标轴可选择任意数值列；已排除无有效数值列：" + "、".join(excluded)
-            )
-        else:
-            self.chart_hint.setText("所有数值列均可作为坐标轴，不区分输入工艺参数与输出目标。")
+        self.chart_hint.setVisible(bool(excluded))
+        self.chart_hint.setText("已排除无有效数值的列：" + "、".join(excluded) if excluded else "")
         if len(plottable) > 1:
             self.y_field.setCurrentIndex(1)
         if len(plottable) > 2:
@@ -5600,18 +5620,21 @@ class ResultsPage(QWidget, AsyncMixin):
 
     def _set_plot_status(self, total: int, shown: int, warning: str = "") -> None:
         if shown < total:
-            text = (
-                f"共有 {total} 个有效数据点；为保持交互流畅，当前均匀抽样显示 {shown} 个。"
-            )
+            method = "均匀抽样显示"
+            if self.style.currentData() == "bar":
+                method = "均匀抽样后显示前" if total > MAX_2D_PLOT_POINTS else "显示前"
+            text = f"{total} 个有效点，{method} {shown} 个。"
         else:
             text = f"当前显示全部 {shown} 个有效数据点。"
         self.plot_status.setText(f"{text} {warning}".strip())
+        self.plot_status.show()
 
     def _ensure_3d_chart(self) -> Scatter3DCanvas:
         if self.scatter3d is None:
             self.scatter3d = Scatter3DCanvas(self.chart_stack)
             self.scatter3d_container = self.scatter3d
-            self.scatter3d_container.setMinimumSize(450, 360)
+            self.scatter3d_container.setMinimumWidth(420)
+            self.scatter3d_container.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
             self.chart_stack.addWidget(self.scatter3d_container)
         return self.scatter3d
 
@@ -5625,7 +5648,7 @@ class ResultsPage(QWidget, AsyncMixin):
         chart = self._base_chart(text)
         chart.legend().hide()
         self.chart.setChart(chart)
-        self.plot_status.setText(text)
+        self.plot_status.hide()
 
     def apply_display_mode(self) -> None:
         style_chart(self.chart.chart())
@@ -5648,10 +5671,11 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.settings = QSettings()
-        self.display_mode: DisplayMode = normalize_mode(
-            self.settings.value("display/mode", "engineering")
-        )
-        self.setWindowTitle("MOBO · 锻造工艺优化工作台")
+        saved_mode = self.settings.value("display/mode")
+        if saved_mode is None:
+            saved_mode = QSettings("MOBO", "MOBO Desktop").value("display/mode")
+        self.display_mode: DisplayMode = normalize_mode(saved_mode)
+        self.setWindowTitle(f"{APP_NAME} · {WORKBENCH_TITLE}")
         self.resize(1440, 900)
         self.setMinimumSize(1120, 720)
         self.pool = QThreadPool.globalInstance()
@@ -5701,32 +5725,34 @@ class MainWindow(QMainWindow):
         frame.setFixedHeight(60)
         layout = QHBoxLayout(frame)
         layout.setContentsMargins(20, 0, 20, 0)
-        self.brand = QLabel("MOBO")
+        layout.setSpacing(10)
+        mark = QLabel()
+        mark.setPixmap(self.windowIcon().pixmap(QSize(30, 30)))
+        self.brand = QLabel(APP_NAME)
         self.brand.setObjectName("Brand")
-        self.brand.setMinimumWidth(68)
-        self.product = QLabel("锻造工艺优化工作台")
-        self.product.setObjectName("Subtitle")
+        self.brand.setToolTip(WORKBENCH_TITLE)
+        divider = QFrame()
+        divider.setObjectName("BrandDivider")
+        divider.setFixedSize(1, 26)
         self.hust_brand = QLabel()
-        self.hust_brand.setFixedSize(250, 44)
+        self.hust_brand.setObjectName("UniversityMark")
+        self.hust_brand.setFixedSize(194, 46)
         self.hust_brand.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.hust_brand.setStyleSheet(
-            "background:#005b96; border-radius:4px; padding:3px"
-        )
         pixmap = QPixmap(ui_asset_path("hust_mark_name.png"))
         if not pixmap.isNull():
             mark_only = pixmap.copy(
                 0, 0, min(2250, pixmap.width()), pixmap.height()
             )
-            self.hust_brand.setPixmap(
-                mark_only.scaled(
-                    238,
-                    38,
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
+            scale = self.devicePixelRatioF()
+            university_mark = mark_only.scaledToHeight(
+                round(38 * scale), Qt.TransformationMode.SmoothTransformation
             )
+            university_mark.setDevicePixelRatio(scale)
+            self.hust_brand.setPixmap(university_mark)
+        else:
+            self.hust_brand.setText("华中科技大学")
+        self.hust_brand.setAccessibleName("华中科技大学")
         self.hust_brand.setToolTip("华中科技大学官方视觉标识")
-        self.hust_brand.hide()
         self.api_url = QLineEdit(os.environ.get("MOBO_API_URL", "http://127.0.0.1:5050"))
         self.api_url.setFixedWidth(205)
         self.api_url.setPlaceholderText("后端服务地址")
@@ -5736,10 +5762,11 @@ class MainWindow(QMainWindow):
         self.connection.setFixedHeight(34)
         set_status(self.connection, "not_started")
         self.connection.setText("●  未检测")
+        layout.addWidget(mark)
         layout.addWidget(self.brand)
-        layout.addSpacing(10)
-        layout.addWidget(self.product)
-        layout.addSpacing(12)
+        layout.addSpacing(8)
+        layout.addWidget(divider)
+        layout.addSpacing(4)
         layout.addWidget(self.hust_brand)
         layout.addStretch()
         self.display_mode_selector = QComboBox()
@@ -5781,8 +5808,6 @@ class MainWindow(QMainWindow):
             apply_application_theme(app, self.display_mode)
         if persist:
             self.settings.setValue("display/mode", self.display_mode)
-        self.hust_brand.setVisible(self.display_mode == "publication")
-        self.product.setVisible(self.display_mode == "engineering")
         for label in self.findChildren(QLabel):
             state = label.property("statusState")
             if state is not None:
@@ -5794,12 +5819,8 @@ class MainWindow(QMainWindow):
             apply_mode = getattr(page, "apply_display_mode", None)
             if callable(apply_mode):
                 apply_mode()
-        message = (
-            "已切换到论文科研显示模式"
-            if self.display_mode == "publication"
-            else "已切换到工程深色显示模式"
-        )
-        self.statusBar().showMessage(message, 3500)
+        if persist:
+            self.statusBar().showMessage(f"已切换到{self.display_mode_selector.currentText()}显示模式", 3500)
 
     def _sidebar(self) -> QFrame:
         frame = QFrame()
@@ -5808,19 +5829,7 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(frame)
         layout.setContentsMargins(10, 16, 10, 16)
         layout.setSpacing(5)
-        groups = [
-            ("工作台", [
-                (0, "工作台概览"),
-                (1, "单工步计算"),
-                (2, "多工步批处理"),
-            ]),
-            ("优化模块", [
-                (3, "代理模型"),
-                (4, "优化中心"),
-                (5, "结果分析"),
-            ]),
-        ]
-        nav_icons = ("dashboard", "single", "multi", "models", "optimization", "results")
+        groups = [("工作台", (0, 1, 2)), ("优化模块", (3, 4, 5))]
         self.nav_buttons = []
         self.nav_group_buttons: list[QToolButton] = []
         self.nav_group_contents: list[QWidget] = []
@@ -5838,10 +5847,10 @@ class MainWindow(QMainWindow):
             group_layout = QVBoxLayout(group_content)
             group_layout.setContentsMargins(8, 0, 0, 0)
             group_layout.setSpacing(4)
-            for page_index, name in entries:
-                button = QPushButton(name)
+            for page_index in entries:
+                button = QPushButton(PAGES[page_index][0])
                 button.setObjectName("Nav")
-                button.setIcon(QIcon(ui_asset_path(f"nav_{nav_icons[page_index]}.svg")))
+                button.setIcon(page_icon(page_index))
                 button.setIconSize(QSize(18, 18))
                 button.setCheckable(True)
                 button.clicked.connect(partial(self.navigate, page_index))
@@ -5855,9 +5864,6 @@ class MainWindow(QMainWindow):
             self.nav_group_buttons.append(group_button)
             self.nav_group_contents.append(group_content)
         layout.addStretch()
-        version = QLabel("MOBO Desktop\n工艺仿真与优化")
-        version.setObjectName("Caption")
-        layout.addWidget(version)
         return frame
 
     @staticmethod
@@ -5936,12 +5942,16 @@ class MainWindow(QMainWindow):
 
 def configure_application(app: QApplication) -> None:
     """Apply the shared palette, typeface and stylesheet to a QApplication."""
-    app.setApplicationName("MOBO Desktop")
-    app.setOrganizationName("MOBO")
+    app.setApplicationName(APP_NAME)
+    app.setApplicationDisplayName(APP_NAME)
+    app.setOrganizationName(APP_NAME)
+    app.setWindowIcon(QIcon(ui_asset_path("forge_opt.svg")))
     app.setStyle("Fusion")
-    font_path = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "msyh.ttc"
-    if font_path.is_file():
-        QFontDatabase.addApplicationFont(str(font_path))
+    fonts = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
+    for family, filename in (("Microsoft YaHei UI", "msyh.ttc"), ("Bahnschrift", "bahnschrift.ttf")):
+        font_path = fonts / filename
+        if family not in QFontDatabase.families() and font_path.is_file():
+            QFontDatabase.addApplicationFont(str(font_path))
     apply_application_theme(app, "engineering")
     app.setFont(QFont("Microsoft YaHei UI", 10))
 

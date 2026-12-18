@@ -1,4 +1,4 @@
-"""Qt-independent helpers for the MOBO desktop interface."""
+"""Qt-independent helpers for the desktop interface."""
 
 from __future__ import annotations
 

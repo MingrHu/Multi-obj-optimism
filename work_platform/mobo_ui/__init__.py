@@ -1,5 +1,7 @@
-"""MOBO Windows desktop user interface."""
+"""Windows desktop user interface."""
 
 from .core import ApiClient, ApiError
 
-__all__ = ["ApiClient", "ApiError"]
+APP_NAME = "Forge-Opt"
+
+__all__ = ["APP_NAME", "ApiClient", "ApiError"]

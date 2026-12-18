@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .ui_helpers import configure_scrollable_tabs
+from .ui_helpers import HelpButton, configure_scrollable_tabs
 
 
 def _item(value: Any = "", *, checked: bool | None = None) -> QTableWidgetItem:
@@ -112,7 +112,7 @@ class TaskDefinitionEditor(QWidget):
         identity.setColumnStretch(1, 1)
         identity.setColumnStretch(3, 2)
         self.task_id = QLineEdit()
-        self.task_id.setPlaceholderText("英文、数字、点、下划线或短横线；用于任务状态目录")
+        self.task_id.setPlaceholderText("英文、数字、点、下划线或短横线")
         self.task_name = QLineEdit()
         self.task_name.setPlaceholderText("界面显示名称")
         identity.addWidget(QLabel("任务 ID"), 0, 0)
@@ -127,6 +127,10 @@ class TaskDefinitionEditor(QWidget):
                 ["工步名称", "KEY 模板", "继承材料", "启用晶粒", "偏移 X", "偏移 Y", "偏移 Z"]
             )
             self.operation_table.setMinimumHeight(155)
+            self.operation_table.setWordWrap(False)
+            self.operation_table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+            self.operation_table.setColumnWidth(1, 270)
+            self.operation_table.itemChanged.connect(self._update_key_tooltip)
             self.tabs.addTab(
                 self._table_panel(
                     self.operation_table,
@@ -144,7 +148,7 @@ class TaskDefinitionEditor(QWidget):
         self.parameter_table.setMinimumHeight(240)
         for column, width in enumerate((76, 300, 190, 120, 120)):
             self.parameter_table.setColumnWidth(column, width)
-        self.parameter_table.setToolTip(
+        parameter_help = (
             "上下限相同可输入固定值；抽样文件统一保留两位小数。\n"
             "workpiece_temperature：工件初温（NDTMP，℃）\n"
             "die_temperature：TC18 上下模共同初温（both_dies，℃）\n"
@@ -161,6 +165,7 @@ class TaskDefinitionEditor(QWidget):
                 self.parameter_table,
                 self.add_parameter,
                 self.parameter_table.remove_selected_rows,
+                help_text=parameter_help,
             ),
             "输入参数",
         )
@@ -179,13 +184,13 @@ class TaskDefinitionEditor(QWidget):
         )
         layout.addWidget(self.tabs)
 
-        hint = QLabel("上下限相同表示固定值；一个参数可同步作用于多个对象。内置预设请另存为用户模板后修改。")
-        hint.setWordWrap(True)
-        hint.setObjectName("Subtitle")
-        layout.addWidget(hint)
+    @staticmethod
+    def _update_key_tooltip(item: QTableWidgetItem) -> None:
+        if item.column() == 1 and item.toolTip() != item.text():
+            item.setToolTip(item.text())
 
     @staticmethod
-    def _table_panel(table, add, remove, *, browse=None) -> QWidget:
+    def _table_panel(table, add, remove, *, browse=None, help_text: str = "") -> QWidget:
         panel = QWidget()
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -198,6 +203,8 @@ class TaskDefinitionEditor(QWidget):
         remove_button.clicked.connect(remove)
         actions.addWidget(add_button)
         actions.addWidget(remove_button)
+        if help_text:
+            actions.addWidget(HelpButton("输入参数说明", help_text, panel))
         if browse is not None:
             browse_button = QPushButton("为选中工步选择 KEY")
             browse_button.clicked.connect(browse)

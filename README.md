@@ -1,7 +1,7 @@
-# mobo · 多目标锻造工艺优化工具包
+# Forge-Opt · 锻造工艺优化工作台
 
-`mobo`（Multi-Objective Bayesian/Black-box Optimization）是一个面向锻造工艺参数优化的
-Python 工具包，覆盖从数据生成到多目标寻优的完整链路：
+Forge-Opt 支持从 DEFORM 仿真、代理模型训练到工艺优化与结果分析的工作流程。
+桌面端位于 [work_platform](work_platform/README.md)，后端 Python 包名为 `mobo`。
 
 - **代理模型**（`mobo.surrogate`）：DNN / 多项式回归 / SVR / 随机森林 / Kriging(GPR)，
   统一训练接口与 K 折交叉验证评估。
@@ -13,8 +13,7 @@ Python 工具包，覆盖从数据生成到多目标寻优的完整链路：
   流水线（依赖 Windows 平台的 DEFORM）。
 - **DOE HTTP 服务**（`mobo.api`）：通过 Flask 暴露任务、采样、训练、推理和优化接口，
   并按 DOE ID 隔离运行状态与产物。
-- **Windows 桌面工作台**（根目录 `work_platform/`）：单/多工步批处理、代理模型评分对比、优化状态和
-  Origin 风格表格/图表分析。
+- **Windows 桌面工作台**：单工步与多工步批处理、逐输出模型评价与预测、目标函数配置、收敛曲线与结果分析。
 - **命令行入口**（`mobo.cli`）：圆度提取、GA/RL 优化、代理模型评估。
 
 > 详细分层与数据流见 [ARCHITECTURE.md](docs/ARCHITECTURE.md)；开发约定见 [AGENTS.md](AGENTS.md)；
@@ -422,4 +421,4 @@ Windows 环境完成安装后，可在仓库根目录启动桌面工作台：
 
 现有虚拟环境失效时可执行 `.\install_windows.cmd -Recreate`，旧环境会备份保留。
 
-完整的页面能力、后端连接方式和测试入口见 [`work_platform/README.md`](work_platform/README.md)。
+后端连接与测试见 [桌面端快速启动](work_platform/README.md)，页面功能与交互见 [桌面界面说明](docs/ui/DESKTOP_UI.md)。

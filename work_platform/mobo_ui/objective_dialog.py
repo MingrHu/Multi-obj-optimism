@@ -18,6 +18,9 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMenu,
     QPushButton,
+    QSizePolicy,
+    QStyle,
+    QStyleOptionButton,
     QVBoxLayout,
     QWidget,
 )
@@ -98,6 +101,7 @@ class HierarchicalObjectiveDropdown(QPushButton):
     def __init__(self, parent: QWidget | None = None):
         super().__init__("请先选择训练轮次", parent)
         self.setObjectName("DropdownButton")
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.catalog: dict[str, Any] = objective_catalog()
         self.outputs: list[str] = []
         self.selected_variables: list[str] = []
@@ -110,12 +114,17 @@ class HierarchicalObjectiveDropdown(QPushButton):
         self.mode = mode
 
     def paintEvent(self, event) -> None:
-        super().paintEvent(event)
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        option.text = self.fontMetrics().elidedText(
+            self.text(), Qt.TextElideMode.ElideRight, max(0, self.width() - 42)
+        )
+        painter = QPainter(self)
+        self.style().drawControl(QStyle.ControlElement.CE_PushButton, option, painter, self)
         dark = current_mode() == "engineering"
         box_bg = QColor("#303b48" if dark else "#f4f7fa")
         divider = QColor("#35414e" if dark else "#e2e8ef")
         drop_rect = QRect(self.width() - 25, 1, 24, max(1, self.height() - 2))
-        painter = QPainter(self)
         painter.fillRect(drop_rect, box_bg)
         painter.setPen(divider)
         painter.drawLine(drop_rect.topLeft(), drop_rect.bottomLeft())
@@ -281,7 +290,7 @@ class ObjectiveFunctionPanel(QWidget):
 
     changed = Signal()
 
-    TERM_HEADERS = ["1. 函数形式", "2. 目标变量", "目标值 / 下限", "区间上限", "权重", "目标表达式"]
+    TERM_HEADERS = ["函数形式", "目标变量", "目标值 / 下限", "区间上限", "权重", "目标表达式"]
     CONSTRAINT_HEADERS = ["约束输出变量", "约束下限 (≥)", "约束上限 (≤)", "约束表达式"]
 
     def __init__(self, parent: QWidget | None = None):
@@ -306,7 +315,7 @@ class ObjectiveFunctionPanel(QWidget):
         self.term_table.enable_wide_columns()
         self.term_table.setMinimumHeight(140)
         self.term_table.set_data(self.TERM_HEADERS, [])
-        for col, width in enumerate((136, 118, 96, 82, 64, 170)):
+        for col, width in enumerate((158, 174, 118, 100, 80, 190)):
             self.term_table.setColumnWidth(col, width)
         self.term_table.horizontalHeader().setStretchLastSection(True)
         layout.addWidget(self.term_table)
@@ -345,7 +354,7 @@ class ObjectiveFunctionPanel(QWidget):
         constraint_layout.setContentsMargins(0, 4, 0, 0)
         constraint_layout.setSpacing(6)
         constraint_header = QHBoxLayout()
-        constraint_title = QLabel("输出约束条件（s.t.，原始物理单位，可选）")
+        constraint_title = QLabel("输出约束（原始单位）")
         constraint_title.setObjectName("Caption")
         self.remove_constraint_button = QPushButton("删除选中约束")
         self.remove_constraint_button.setObjectName("Danger")
@@ -361,7 +370,7 @@ class ObjectiveFunctionPanel(QWidget):
         self.constraint_table.enable_wide_columns()
         self.constraint_table.setMinimumHeight(105)
         self.constraint_table.set_data(self.CONSTRAINT_HEADERS, [])
-        for col, width in enumerate((136, 100, 100, 180)):
+        for col, width in enumerate((174, 128, 128, 180)):
             self.constraint_table.setColumnWidth(col, width)
         self.constraint_table.horizontalHeader().setStretchLastSection(True)
         constraint_layout.addWidget(self.constraint_table)
@@ -699,7 +708,8 @@ class ObjectiveFunctionPanel(QWidget):
         form_box = QComboBox()
         form_box.addItem("请选择形式", "")
         for form in forms:
-            form_box.addItem(f"{form['name']}  {form['formula']}", form["id"])
+            form_box.addItem(form["name"], form["id"])
+            form_box.setItemData(form_box.count() - 1, form["formula"], Qt.ItemDataRole.ToolTipRole)
         rule = str(term.get("rule") or "")
         form_box.setCurrentIndex(max(0, form_box.findData(rule)))
 
@@ -846,6 +856,8 @@ class ObjectiveFunctionPanel(QWidget):
         widgets: tuple[QComboBox, QComboBox, QLineEdit, QLineEdit, QLineEdit, QLabel],
     ) -> dict[str, Any]:
         form_box, var_box, first_edit, high_edit, weight_edit, expr_label = widgets
+        form_box.setToolTip(form_box.currentData(Qt.ItemDataRole.ToolTipRole) or "")
+        var_box.setToolTip(var_box.currentText())
         code = str(form_box.currentData() or "")
         term: dict[str, Any] = {"rule": code, "name": str(var_box.currentData() or "")}
         if code == "target":
@@ -864,6 +876,7 @@ class ObjectiveFunctionPanel(QWidget):
                 term["weight"] = w_val
         preview = format_term_expression(term)
         expr_label.setText(preview or "—")
+        expr_label.setToolTip(expr_label.text())
         return term if preview else {}
 
     @staticmethod
@@ -871,6 +884,7 @@ class ObjectiveFunctionPanel(QWidget):
         widgets: tuple[QComboBox, QLineEdit, QLineEdit, QLabel],
     ) -> str:
         var_box, low_edit, high_edit, expr_label = widgets
+        var_box.setToolTip(var_box.currentText())
         item: dict[str, Any] = {"name": str(var_box.currentData() or "")}
         low_val, high_val = _try_float(low_edit.text()), _try_float(high_edit.text())
         if low_val is not None:
@@ -879,6 +893,7 @@ class ObjectiveFunctionPanel(QWidget):
             item["upper"] = high_val
         text = format_constraint_expression(item)
         expr_label.setText(text or "—")
+        expr_label.setToolTip(expr_label.text())
         return text
 
     def _refresh_view(self) -> None:

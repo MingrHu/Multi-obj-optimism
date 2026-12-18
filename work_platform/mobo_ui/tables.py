@@ -83,7 +83,7 @@ class ResultTableModel(QAbstractTableModel):
             return None
         row = self.rows[index.row()]
         value = row[index.column()] if index.column() < len(row) else ""
-        if role == Qt.ItemDataRole.DisplayRole:
+        if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole):
             return str(value)
         if role == Qt.ItemDataRole.TextAlignmentRole and isinstance(value, (int, float)):
             return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -92,9 +92,9 @@ class ResultTableModel(QAbstractTableModel):
     def headerData(
         self, section: int, orientation: Qt.Orientation, role: int = Qt.ItemDataRole.DisplayRole
     ) -> Any:
-        if role != Qt.ItemDataRole.DisplayRole:
+        if role not in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole):
             return None
-        if orientation == Qt.Orientation.Horizontal and section < len(self.headers):
+        if orientation == Qt.Orientation.Horizontal and 0 <= section < len(self.headers):
             return self.headers[section]
         return section + 1
 
@@ -120,8 +120,13 @@ class VirtualDataTable(QTableView):
 
     def set_data(self, headers: list[str], rows: list[list[Any]]) -> None:
         self.table_model.set_data(headers, rows)
+        metrics = self.fontMetrics()
         for column, name in enumerate(headers):
-            self.setColumnWidth(column, min(240, max(90, len(str(name)) * 15)))
+            width = self.horizontalHeader().fontMetrics().horizontalAdvance(str(name)) + 32
+            for row in rows[:24]:
+                if column < len(row):
+                    width = max(width, metrics.horizontalAdvance(str(row[column])) + 24)
+            self.setColumnWidth(column, min(240, max(90, width)))
 
     def rowCount(self) -> int:
         return self.table_model.rowCount()

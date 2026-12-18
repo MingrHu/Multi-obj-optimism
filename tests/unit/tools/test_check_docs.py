@@ -21,6 +21,14 @@ def test_repository_documentation_is_consistent():
     assert checker.check_repository(ROOT) == []
 
 
+def test_desktop_document_titles_match_application_name():
+    from work_platform.mobo_ui import APP_NAME
+
+    for document in ("README.md", "work_platform/README.md", "docs/ui/DESKTOP_UI.md"):
+        title = (ROOT / document).read_text(encoding="utf-8").splitlines()[0]
+        assert title.startswith(f"# {APP_NAME} "), document
+
+
 def test_missing_protocol_is_reported_without_attempting_to_read_it(tmp_path, monkeypatch):
     checker = _load_checker()
     monkeypatch.setattr(checker, "build_surface", lambda root: {})

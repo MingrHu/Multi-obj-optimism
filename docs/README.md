@@ -13,7 +13,7 @@
 | Docker | [deployment/DOCKER_DEPLOYMENT.md](deployment/DOCKER_DEPLOYMENT.md) | 构建、发布、部署与回滚 |
 | 合规 | [compliance/OPEN_SOURCE_DEPENDENCIES.md](compliance/OPEN_SOURCE_DEPENDENCIES.md) | 优化与代理模型模块开源依赖、许可证和交付结论 |
 | DEFORM | [deform/DEFORM_KEY_KEYWORDS.md](deform/DEFORM_KEY_KEYWORDS.md) | KEY 关键字与能力映射 |
-| 桌面界面 | [ui/DESKTOP_UI.md](ui/DESKTOP_UI.md) | Windows 工作台的信息架构、运行边界与交互约定 |
+| 桌面界面 | [Forge-Opt 快速启动](../work_platform/README.md) · [界面说明](ui/DESKTOP_UI.md) | 安装与连接、工作区入口、运行位置与交互约定 |
 | 模型研究 | [research/RING_SURROGATE_MODEL_RESULTS.md](research/RING_SURROGATE_MODEL_RESULTS.md) | 三个碾环数据集的代理模型、超参数与定向测试 R² |
 
 ## 按改动定位代码和验证入口
@@ -26,4 +26,4 @@
 | 本机仿真任务 | [automation](../src/mobo/automation) | [自动化测试](../tests/unit/automation) |
 | 分层与质量工具 | [架构说明](ARCHITECTURE.md)、[质量检查入口](../tools/README.md) | [分层契约](../tests/unit/test_architecture.py)、[工具测试](../tests/unit/tools) |
 
-历史实施方案保存在 [plans](plans)，当前行为以对应模块文档和测试为准。
+尚未实施的界面需求见[代理模型工作台待评估需求](plans/surrogate_workbench.md)。

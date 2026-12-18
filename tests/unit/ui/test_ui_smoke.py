@@ -24,6 +24,47 @@ def test_pyside_application_module_imports_when_gui_extra_is_installed():
     assert callable(module.main)
 
 
+def test_desktop_identity_preferences_and_workspace_links(monkeypatch, tmp_path):
+    pytest.importorskip("PySide6")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication, QPushButton
+    from work_platform.mobo_ui import app as desktop
+
+    app = QApplication.instance() or QApplication([])
+    desktop.configure_application(app)
+    current = QSettings(str(tmp_path / "current.ini"), QSettings.Format.IniFormat)
+    previous = QSettings(str(tmp_path / "previous.ini"), QSettings.Format.IniFormat)
+    previous.setValue("display/mode", "publication")
+    monkeypatch.setattr(desktop, "QSettings", lambda *args: previous if args else current)
+    monkeypatch.setattr(desktop.MainWindow, "check_connection", lambda self: None)
+    window = desktop.MainWindow()
+    try:
+        assert app.applicationName() == app.applicationDisplayName() == "Forge-Opt"
+        assert window.windowTitle() == "Forge-Opt · 锻造工艺优化工作台"
+        assert window.brand.text() == "Forge-Opt"
+        assert not window.windowIcon().pixmap(32, 32).isNull()
+        assert window.display_mode == "publication"
+        window.apply_display_mode("engineering")
+        assert current.value("display/mode") == "engineering"
+        assert previous.value("display/mode") == "publication"
+
+        overview = window.pages[0]
+        for page in window.pages[3:5]:
+            monkeypatch.setattr(page, "refresh_does", lambda: None)
+        monkeypatch.setattr(window.pages[5], "refresh_tasks", lambda: None)
+        links = overview.findChildren(QPushButton, "WorkspaceLink")
+        assert [link.text() for link in links] == [nav.text() for nav in window.nav_buttons[1:]]
+        for index, link in enumerate(links, start=1):
+            link.click()
+            assert window.stack.currentIndex() == index
+            assert window.nav_buttons[index].isChecked()
+            window.navigate(0)
+    finally:
+        window.close()
+        app.processEvents()
+
+
 def test_hierarchical_objective_dropdown_forms_valid_objectives_across_modes(monkeypatch):
     pytest.importorskip("PySide6")
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
@@ -254,7 +295,7 @@ def test_display_mode_switch_updates_widgets_and_all_chart_engines(monkeypatch):
     assert not window.hust_brand.isHidden()
     assert window.hust_brand.pixmap() is not None
     assert not window.hust_brand.pixmap().isNull()
-    assert window.hust_brand.width() == 250
+    assert window.hust_brand.width() >= window.hust_brand.pixmap().deviceIndependentSize().width()
     from work_platform.mobo_ui.theme import THEMES
     assert THEMES["publication"].window in app.styleSheet()
     assert "spin_up.svg" in app.styleSheet()
@@ -284,7 +325,8 @@ def test_display_mode_switch_updates_widgets_and_all_chart_engines(monkeypatch):
 
     window.apply_display_mode("engineering")
     app.processEvents()
-    assert window.hust_brand.isHidden()
+    assert window.hust_brand.isVisible()
+    assert not window.hust_brand.pixmap().isNull()
     assert "spin_up_light.svg" in app.styleSheet()
     assert results_page.chart.chart().backgroundBrush().color().name() == THEMES["engineering"].surface
     assert to_hex(results_page.scatter3d.figure.get_facecolor()) == THEMES["engineering"].plot
@@ -817,7 +859,11 @@ def test_model_parameter_button_can_retry_after_catalog_failure(monkeypatch):
     page.rows = [[900, 8.2], [1000, 8.0]]
     page.field_roles = ["input", "output"]
     page._update_schema_summary()
+    page.save_hint.setText("字段已保存")
     page._hyperparameters_failed("404 NOT FOUND")
+    assert page.save_hint.text() == "字段已保存"
+    assert not page.parameter_error.isHidden()
+    assert page.parameter_error.toolTip() == "404 NOT FOUND"
     assert page.model_param_buttons["RF"].isEnabled()
     assert page.model_param_buttons["RF"].text() == "参数（重试）"
 
@@ -833,6 +879,7 @@ def test_model_parameter_button_can_retry_after_catalog_failure(monkeypatch):
     monkeypatch.setattr(module, "ModelHyperparameterDialog", FakeDialog)
     page.run_async = lambda fn, done=None, failed=None: (done or (lambda _value: None))(fn())
     page.configure_model("RF")
+    assert page.parameter_error.isHidden()
     assert "RF" in page.hyperparameter_catalog
     assert page.model_param_buttons["RF"].text() == "参数（默认）"
     app.processEvents()
@@ -1986,6 +2033,10 @@ def test_results_use_virtual_table_and_downsample_large_charts(monkeypatch):
     assert isinstance(page.table, QTableView)
     assert isinstance(page.table.model(), module.ResultTableModel)
     assert page.table.rowCount() == 50_000
+    model = page.table.model()
+    tooltip = module.Qt.ItemDataRole.ToolTipRole
+    assert model.data(model.index(49_999, 2), tooltip) == "149997"
+    assert model.headerData(2, module.Qt.Orientation.Horizontal, tooltip) == "z"
     assert isinstance(series, QScatterSeries)
     assert series.count() == module.MAX_2D_PLOT_POINTS
     assert not page.chart.chart().legend().isVisible()
@@ -2142,6 +2193,12 @@ def test_engineering_panels_remain_readable_in_both_modes_at_minimum_size(monkey
             assert window.width() == 1120
             assert all(not button.icon().isNull() for button in window.nav_buttons)
             topbar = window.api_url.parentWidget()
+            assert window.brand.width() >= window.brand.sizeHint().width()
+            identity = window.hust_brand
+            assert identity.isVisible() and not identity.pixmap().isNull()
+            assert identity.height() >= identity.pixmap().deviceIndependentSize().height()
+            assert window.brand.geometry().right() < identity.x()
+            assert identity.geometry().right() < window.display_mode_selector.x()
             assert window.connection.geometry().right() < topbar.width()
             page = window.pages[1]
             assert page.template_path.x() < page.template_path.parentWidget().width() / 4
@@ -2151,6 +2208,54 @@ def test_engineering_panels_remain_readable_in_both_modes_at_minimum_size(monkey
             assert combo.palette().color(QPalette.ColorRole.Window).alpha() == 255
             assert combo.height() >= combo.fontMetrics().height() + 4
             assert combo.height() <= table.rowHeight(0)
+    finally:
+        window.close()
+        app.processEvents()
+
+
+@pytest.mark.parametrize("mode", ["publication", "engineering"])
+def test_dense_panels_fit_after_shrinking_window(monkeypatch, mode):
+    pytest.importorskip("PySide6")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication, QScrollArea
+    from work_platform.mobo_ui.app import MainWindow, configure_application
+
+    app = QApplication.instance() or QApplication([])
+    configure_application(app)
+    monkeypatch.setattr(MainWindow, "check_connection", lambda self: None)
+    window = MainWindow()
+    try:
+        window.apply_display_mode(mode, persist=False)
+        models, results = window.pages[3], window.pages[5]
+        models.hyperparameter_catalog = {family: {} for family in models.model_families}
+        models.headers = ["温度", "载荷", "平均晶粒尺寸"]
+        models.rows = [[900, 8.2, 5.0], [1000, 8.0, 4.1]]
+        models.field_roles = ["input", "output", "output"]
+        models._update_schema_summary()
+        models.doe_id.addItem("长任务名称" * 12)
+        models.doe_id.setCurrentIndex(0)
+        window.stack.setCurrentWidget(results)
+        results.set_data(models.headers, models.rows)
+        window.resize(1440, 900)
+        window.show()
+        app.processEvents()
+        window.resize(1120, 720)
+        for style in ("scatter3d", "scatter"):
+            results.style.setCurrentIndex(results.style.findData(style))
+            results.update_chart()
+            app.processEvents()
+            chart = results.chart_stack.currentWidget()
+            assert chart.height() >= 290
+            assert chart.height() <= results.chart_stack.height()
+            assert results.table.width() >= 280
+            assert results.findChild(QScrollArea).verticalScrollBar().maximum() < 40
+        window.stack.setCurrentWidget(models)
+        app.processEvents()
+        assert models.doe_id.toolTip() == "长任务名称" * 12
+        assert models.findChild(QScrollArea).horizontalScrollBar().maximum() == 0
+        for button in [models.edit_fields_button, *models.model_param_buttons.values()]:
+            assert button.width() >= button.minimumSizeHint().width()
+            assert button.height() >= button.minimumSizeHint().height()
     finally:
         window.close()
         app.processEvents()
