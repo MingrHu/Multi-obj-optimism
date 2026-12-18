@@ -105,7 +105,7 @@ from .ui_helpers import HelpButton, configure_scrollable_tabs
 
 
 from mobo.automation.execution_control import BatchControl, check_stopped, stop_all_batches
-from mobo.automation.solver_runtime import local_config, runtime_scope, source_directory, verify
+from mobo.automation.solver_runtime import is_snapshot, local_config, runtime_scope, source_directory, verify
 
 
 WORKBENCH_TITLE = "锻造工艺优化工作台"
@@ -1067,11 +1067,16 @@ class AutomationPage(QWidget, AsyncMixin):
         self.check_solver.clicked.connect(self._check_solver)
         grid.addWidget(QLabel("求解器目录"), 4, 0)
         grid.addWidget(self.solver_path, 4, 1)
-        grid.addWidget(self.check_solver, 4, 2)
+        self.import_solver = QPushButton("导入求解器")
+        self.import_solver.clicked.connect(self._import_solver)
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.import_solver)
+        buttons.addWidget(self.check_solver)
+        grid.addLayout(buttons, 4, 2)
         grid.addWidget(HelpButton(
             "独立求解器",
-            "仅支持已验证的 DEFORM V11 TC18 32 位版本。请选择完整 3D 目录，"
-            "需包含 DEF_SIM.EXE、DEF_ARM.COM、DEF_PRE_64.EXE、mpich.dll 和同版重划分组件。"
+            "导入求解器：选择 TC18 的 32 位 DEF_SIM.EXE，从本机 V11 建立缓存快照。每批锁定引擎，同一快照同时只运行一个批次。\n便携模式："
+            "请完整复制独立包中的程序、运行库和清单文件。旧包需随桌面端一起更新。"
             "自动查找本机 DEFORM 许可配置。找不到时点击“检查环境”手动选择。需可用的 3D 许可。\n\n"
             "按模板在本机记忆路径。首次使用请选新工作区。指定目录后校验失败将停止，"
             "不会回退到系统引擎。多工步共用一个引擎，请核实材料子程序适用性。"
@@ -1226,10 +1231,52 @@ class AutomationPage(QWidget, AsyncMixin):
     def _solver_key(self):
         return "solver/" + self.task_editor.task_id.text().strip()
 
-    def _check_solver(self):
+    def _import_solver(self):
+        from mobo.automation.solver import TC18_ENGINE_SHA256
+        from mobo.automation.solver_runtime import native_directory
+        from mobo.automation.solver_snapshot import build_snapshot
+
+        filename, _ = QFileDialog.getOpenFileName(
+            self, "选择 TC18 二次开发求解器", "", "32 位求解器 (*.exe)"
+        )
+        if not filename:
+            return
+        native = native_directory()
+        if native is None:
+            folder = QFileDialog.getExistingDirectory(self, "选择 DEFORM V11 原生 3D 目录")
+            if not folder:
+                return
+            native = Path(folder)
+        self.set_busy(True, "正在复制并校验 V11 运行快照，请稍候")
+
+        def ready(path):
+            self.set_busy(False)
+            self.solver_path.setText(str(path))
+            if self.task_editor.task_id.text().strip():
+                QSettings().setValue(self._solver_key(), str(path))
+            set_status(self.status_label, "not_started")
+            self.stage_label.setText("运行快照已就绪")
+            self._check_solver(snapshot_checked=True)
+
+        self.run_async(lambda: build_snapshot(native, Path(filename), TC18_ENGINE_SHA256),
+                       ready, self._operation_failed)
+
+    def _check_solver(self, *, snapshot_checked=False):
         from mobo.automation.solver import TC18_ENGINE_SHA256
         try:
             path = source_directory(self.solver_path.text())
+            if is_snapshot(path) and not snapshot_checked:
+                from mobo.automation.solver_snapshot import validate_snapshot
+                self.set_busy(True, "正在校验快照文件")
+
+                def checked(_files):
+                    self.set_busy(False)
+                    set_status(self.status_label, "not_started")
+                    self.stage_label.setText("快照文件校验完成")
+                    self._check_solver(snapshot_checked=True)
+
+                self.run_async(lambda: validate_snapshot(path), checked, self._operation_failed)
+                return
             verify(path, TC18_ENGINE_SHA256)
             try:
                 config = local_config(QSettings().value("solverLicense/config", ""))
@@ -1410,7 +1457,7 @@ class AutomationPage(QWidget, AsyncMixin):
         self.task_editor.setEnabled(not busy)
         self.sample_range_controls.setEnabled(not busy)
         for control in (self.sample_path, self.template_path, self.workspace_path,
-                        self.solver_path, self.check_solver,
+                        self.solver_path, self.check_solver, self.import_solver,
                         self.parallel, self.dry_run, self.incremental):
             control.setEnabled(not busy)
         if not busy:

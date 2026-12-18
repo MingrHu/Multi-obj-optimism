@@ -96,4 +96,10 @@ __all__ = [
     "AUTOMATION_TEMPLATES_DIR",
     "model_family_dir",
     "task_dir",
+    "forge_runtime_dir",
 ]
+
+
+def forge_runtime_dir() -> Path:
+    """当前 Windows 用户的本地运行实例目录。"""
+    return Path(os.environ["LOCALAPPDATA"]) / "ForgeOpt" / "runtime"

@@ -88,3 +88,39 @@ def test_custom_install_directory(tmp_path, monkeypatch):
     config.parent.mkdir()
     config.write_bytes(b"ServerAddress=test\nServerPort=1\nLMPasswordFile=test")
     assert runtime.local_config() == config
+
+
+def test_remesh_boundary_extractor_required(tmp_path, monkeypatch):
+    expected = runtime.SUPPORT["AMG_DXT.EXE"]
+    monkeypatch.setattr(runtime, "SUPPORT", {"AMG_DXT.EXE": expected})
+    with pytest.raises(FileNotFoundError, match="AMG_DXT"):
+        runtime.verify(tmp_path, solver.TC18_ENGINE_SHA256)
+    (tmp_path / "DEF_SIM.EXE").write_bytes(b"engine")
+    (tmp_path / "AMG_DXT.EXE").write_bytes(b"wrong build")
+    with pytest.raises(ValueError, match="AMG_DXT"):
+        runtime.verify(tmp_path, solver.TC18_ENGINE_SHA256)
+
+
+def test_portable_manifest_staged_without_foreign_engine(tmp_path):
+    source = tmp_path / "3D"
+    source.mkdir()
+    config = tmp_path / "DEFORM_NLM_CONF"
+    config.write_bytes(b"ServerAddress=test\nServerPort=1\nLMPasswordFile=test")
+    names = set(runtime.SUPPORT) | {"DEF_SIM.EXE"}
+    assert {"af77mathdll.dll", "AMG_DXT.EXE", "DEF_REM.EXE", "DEF_AMG.EXE",
+            "mpich.dll", "Microsoft.VC90.CRT.manifest"} <= names
+    assert "DEF_SIM_64.EXE" not in names
+    for name in names | {"DEF_SIM_64.EXE"}:
+        (source / name).write_bytes(name.encode())
+    with pytest.MonkeyPatch.context() as patch:
+        digest = {name: hashlib.sha256(name.encode()).hexdigest() for name in names}
+        engine = digest.pop("DEF_SIM.EXE")
+        patch.setattr(runtime, "SUPPORT", digest)
+        with runtime.stage_runtime(source, engine, config) as staged:
+            assert {p.name for p in staged.iterdir()} == names | {config.name}
+
+
+def test_report_all_missing_runtime_files(tmp_path):
+    with pytest.raises(FileNotFoundError) as exc:
+        runtime.verify(tmp_path, solver.TC18_ENGINE_SHA256)
+    assert all(name in str(exc.value) for name in ("AMG_DXT.EXE", "af77mathdll.dll", "DEF_SIM.EXE"))

@@ -34,7 +34,8 @@ from mobo.common.ring_control import TRAPEZOID_STROKE
 from mobo.extraction.tc18 import terminal_metrics
 
 from .execution_control import (BatchStopped, batch_scope, check_stopped, current_control, process_alive)
-from .solver_runtime import environment
+from .solver_runtime import environment, is_snapshot
+from .solver_snapshot import wait_verified
 
 
 def _runtime():
@@ -427,7 +428,10 @@ def _solve_db_sync_unlocked(db_path: str, *, required_stroke=None, tc18: bool = 
             process.stdin.write(stem + "\nB\n")
             process.stdin.flush()
             process.stdin.close()
-        return_code = process.wait()
+        if runtime and is_snapshot(runtime) and os.name == "nt":
+            return_code = wait_verified(process, runtime, Path(db_path), TC18_ENGINE_SHA256)
+        else:
+            return_code = process.wait()
     finally:
         if control is not None:
             control.unregister(process)

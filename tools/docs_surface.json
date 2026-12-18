@@ -121,6 +121,7 @@
     "automation/service.py",
     "automation/solver.py",
     "automation/solver_runtime.py",
+    "automation/solver_snapshot.py",
     "automation/task_collection.py",
     "automation/template_store.py",
     "cli/__init__.py",

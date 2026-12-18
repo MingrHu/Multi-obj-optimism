@@ -87,6 +87,7 @@ DOE 聚合服务。路由层位于 `api.handler`，实际处理层位于 `api.se
 | `automation` | `sampling.py` | LHS / 全因子采样（纯逻辑）|
 | `automation` | `keyfile.py` | KEY 文件文本处理：格式化、路径派生、`generate_key_files`（纯逻辑）|
 | `automation` | `template_store.py` | 单/多工步用户任务模板的校验、版本化 JSON 持久化、唯一性检查与增删改查 |
+| `automation` | `solver_snapshot.py` | 建立用户级运行快照、锁定指定引擎、记录控制器子进程，目录由 `common.paths.forge_runtime_dir()` 提供 |
 | `automation` | `solver.py` | DEFORM 子进程驱动（KEY↔DB）与 `DeformSolver` 求解调度；前处理器调用使用跨进程锁，文件占用时有限重试，默认环境非零退出码判失败。独立模式由 `solver_runtime.py` 校验并暂存 TC18 程序，V11 ARM 返回 0xFFFFFFFF 时仍须验证本轮 DB 更新、32 位标识、正常结束日志及新 MSG；求解进度落盘到 `process_info_file`（记录各 DB 是否完成），支持中断后仅凭进度文件续跑 |
 | `automation` | `extract.py` | 结果 DB→KEY 逐步导出与数据集提取编排 |
 | `automation` | `dataset_format.py` | 提取数据集无表头 TSV：固定20字符右对齐、向零截断保留6位小数；超宽拒绝写入，不截断整数位 |

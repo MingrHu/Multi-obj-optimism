@@ -660,7 +660,11 @@ keys = task.prepare_keys(samples)
 
 #### TC18 独立部署检查
 
-桌面端选择独立目录时需要下表中的程序及 DLL（不需要 DEF_ARM_CTL.COM）。
+**本机快照**由“导入求解器”创建，存放在 `%LOCALAPPDATA%/ForgeOpt/runtime`。程序复制 V11 运行文件和资源，排除原厂引擎、求解器重定向、原机许可配置、用户子程序目录、示例、驱动、手册和部分工况文件。只注入已登记的 TC18 引擎。若原生目录缺少 x86 mpich.dll，则查找所选引擎同目录及本机 SysWOW64，并校验摘要。已知组件按便携清单校验，其他组件以首次导入时的可信安装为基准。升级时重新导入。损坏或异常退出残留配置时，关闭使用该快照的任务，将原快照移出缓存再导入。
+
+批处理开始前核对文件清单和内容摘要，独占该快照，临时生成许可配置并在正常退出时清理。Windows 在批次内持有引擎只读共享句柄。快照模式每隔约半秒检查控制器后代进程，向 DB 同目录的 `*.engine.jsonl` 追加观测到的引擎路径、进程号和摘要。发现错误引擎则停止该控制器，未观测到任何引擎的成功返回不予采信。轮询可能漏掉短时进程。该措施防止误替换，不防范恶意管理员。工作站宜使用独立 Windows 账户。
+
+**便携包**与快照共用核心校验清单。桌面端选择独立目录时需要下表中的程序及 DLL（不需要 DEF_ARM_CTL.COM）。
 [运行环境清单](../../src/mobo/automation/solver_runtime.py)固定辅助程序摘要。
 每批复制校验通过的文件到临时目录，直接执行 DEF_ARM.COM 调度用户引擎。
 许可配置优先使用 DEF_CFG_DIR，其次根据已有 DEFORM 安装环境变量、Windows 的 DeformLicenseServer 服务路径、系统程序目录中的 SFTC/DEFORM 定位 Configuration 目录。最后尝试本机界面保存的备用文件。
@@ -678,8 +682,11 @@ keys = task.prepare_keys(samples)
 | `DEF_ARM_CTL.COM`、`DEF_ARM.COM` | 同版本批处理控制器与调度程序，均与用户引擎同目录。 |
 | `DEF_PRE_64.EXE` | KEY 与 DB 转换。前处理器的位数与用户求解器分开检查。 |
 | `mpich.dll` | 本机用户引擎需要 x86 版本。 |
-| `DEF_PRE.EXE`、`DEF_AMG.EXE`、`DEF_REM.EXE`、`DEF_LOCREM3.EXE`、`DEF_DBM.EXE`、`DEF_RDMS.EXE`、`DEF_BRK2.EXE` | 按控制器实际调用准备的辅助和重划分程序。需要用触发重划分的工况验证。 |
+| `AMG_DXT.EXE` | 3D 自动重划分时提取工件边界。旧版独立包需要补齐此文件并同步更新 Forge-Opt，不能使用 2D 同名程序。 |
+| `DEF_PRE.EXE`、`DEF_AMG.EXE`、`DEF_REM.EXE`、`DEF_LOCREM3.EXE`、`DEF_DBM.EXE`、`DEF_RDMS.EXE`、`DEF_BRK2.EXE` | 控制器使用的部分辅助和重划分程序。完整清单以运行环境模块的 SUPPORT 为准。 |
 | `DEFORM_NLM_CONF`、许可服务 | 指定正确的许可服务器与独立 3D 目录。需要可用的 DEFORM 3D 许可。 |
+
+桌面端部署须完整复制独立包的 `3D` 目录，包含局部重划分、几何修复、体积检查、数据转换程序，以及 Absoft、Qt、VC90 CRT 和 OpenMP 等运行库。仅复制 EXE 会漏掉 COM、DLL 及程序集清单。程序启动前按清单校验，复制后再次校验。升级旧包时同步更新桌面端和整个目录，保留原工况。不要将工况生成的 INI、DB、许可文件或系统安装中的默认求解引擎混入包内。
 
 以下为独立于桌面端的前处理诊断方式，需要额外配置和 DEF_ARM_CTL.COM。本仓库的[检查工具](../../tools/check_tc18_runtime.py)使用本机独立部署约定。根目录下的
 `3D` 存放程序，根目录、`3D` 和 `Configuration` 各有一份 `DEFORM_NLM_CONF`，
