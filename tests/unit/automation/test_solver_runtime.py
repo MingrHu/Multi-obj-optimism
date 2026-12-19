@@ -124,3 +124,25 @@ def test_report_all_missing_runtime_files(tmp_path):
     with pytest.raises(FileNotFoundError) as exc:
         runtime.verify(tmp_path, solver.TC18_ENGINE_SHA256)
     assert all(name in str(exc.value) for name in ("AMG_DXT.EXE", "af77mathdll.dll", "DEF_SIM.EXE"))
+
+
+def test_find_native_from_parent_and_config(tmp_path, monkeypatch):
+    root = tmp_path / "SFTC" / "DEFORM"
+    native = root / "v11.0" / "3D"
+    native.mkdir(parents=True)
+    (native / "DEF_ARM.COM").write_bytes(b"arm")
+    (native / "DEF_PRE_64.EXE").touch()
+    monkeypatch.setattr(runtime, "SUPPORT", {"DEF_ARM.COM": hashlib.sha256(b"arm").hexdigest()})
+    monkeypatch.setattr(runtime, "_install_roots", lambda: [])
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setenv("DEF_CFG_DIR", str(root / "Configuration"))
+    for parent in (root.parent, root, native.parent, native):
+        assert runtime.resolve_native_directory(parent) == native
+    assert runtime.native_directory() == native
+    monkeypatch.delenv("DEF_CFG_DIR")
+    assert runtime.native_directory(str(native)) == native
+    assert runtime.native_directory(config=str(root / "Configuration" / "DEFORM_NLM_CONF")) == native
+    monkeypatch.setenv("PATH", str(native))
+    assert runtime.native_directory() == native
+    (native / "DEF_ARM.COM").write_bytes(b"wrong")
+    assert runtime.native_directory() is None

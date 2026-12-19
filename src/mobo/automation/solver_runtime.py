@@ -142,11 +142,39 @@ def is_snapshot(path: Path) -> bool:
     return path.name == "3D" and path.parent.name.startswith("tc18-") and len(path.parent.name) in (29, 69)
 
 
-def native_directory():
-    for root in _install_roots():
-        for candidate in (root / "v11.0" / "3D", root / "3D"):
-            if (candidate / "DEF_ARM.COM").is_file():
+def resolve_native_directory(root: Path) -> Path | None:
+    """Accept a V11 installation, version folder or its 3D subdirectory."""
+    from .solver_snapshot import digest
+
+    if not root.is_absolute():
+        return None
+    if root.name.lower() in {"configuration", "license manager"}:
+        root = root.parent
+    if root.name.lower() == "sftc":
+        root = root / "DEFORM"
+    for candidate in (root, root / "3D", root / "v11.0" / "3D", root / "11.0" / "3D",
+                      root / "V11" / "3D"):
+        try:
+            if (not is_snapshot(candidate) and (candidate / "DEF_PRE_64.EXE").is_file()
+                    and digest(candidate / "DEF_ARM.COM") == SUPPORT["DEF_ARM.COM"]):
                 return candidate
+        except OSError:
+            continue
+    return None
+
+
+def native_directory(saved: str = "", config: str = "") -> Path | None:
+    roots = [Path(saved), Path(config).parent]
+    if folder := os.environ.get("DEF_CFG_DIR"):
+        roots.append(Path(folder.strip().strip('"')))
+    roots.extend(_install_roots())
+    for part in os.environ.get("PATH", "").split(os.pathsep):
+        entry = Path(part.strip().strip('"'))
+        if entry.name.lower() == "3d":
+            roots.append(entry)
+    for root in dict.fromkeys(roots):
+        if candidate := resolve_native_directory(root):
+            return candidate
     return None
 
 

@@ -1075,7 +1075,7 @@ class AutomationPage(QWidget, AsyncMixin):
         grid.addLayout(buttons, 4, 2)
         grid.addWidget(HelpButton(
             "独立求解器",
-            "导入求解器：选择 TC18 的 32 位 DEF_SIM.EXE，从本机 V11 建立缓存快照。每批锁定引擎，同一快照同时只运行一个批次。\n便携模式："
+            "导入求解器：选择 TC18 的 32 位 DEF_SIM.EXE，从本机 V11 建立缓存快照。若未自动找到配套程序，请选择 DEFORM 安装目录或其 v11.0/3D 子目录。每批锁定引擎，同一快照同时只运行一个批次。\n便携模式："
             "请完整复制独立包中的程序、运行库和清单文件。旧包需随桌面端一起更新。"
             "自动查找本机 DEFORM 许可配置。找不到时点击“检查环境”手动选择。需可用的 3D 许可。\n\n"
             "按模板在本机记忆路径。首次使用请选新工作区。指定目录后校验失败将停止，"
@@ -1233,23 +1233,53 @@ class AutomationPage(QWidget, AsyncMixin):
 
     def _import_solver(self):
         from mobo.automation.solver import TC18_ENGINE_SHA256
-        from mobo.automation.solver_runtime import native_directory
-        from mobo.automation.solver_snapshot import build_snapshot
+        from mobo.automation.solver_runtime import native_directory, resolve_native_directory
+        from mobo.automation.solver_snapshot import build_snapshot, digest
 
         filename, _ = QFileDialog.getOpenFileName(
             self, "选择 TC18 二次开发求解器", "", "32 位求解器 (*.exe)"
         )
         if not filename:
             return
-        native = native_directory()
-        if native is None:
-            folder = QFileDialog.getExistingDirectory(self, "选择 DEFORM V11 原生 3D 目录")
+        engine = Path(filename)
+        try:
+            if digest(engine) != TC18_ENGINE_SHA256:
+                self.show_error("所选文件与已登记的 TC18 32 位求解器不符，请确认 DEF_SIM.EXE 版本。")
+                return
+        except OSError as exc:
+            self.show_error(str(exc))
+            return
+        settings = QSettings()
+        native = native_directory(settings.value("solverNative/v11", ""),
+                                  settings.value("solverLicense/config", ""))
+        if native is None and engine.name.upper() == "DEF_SIM.EXE":
+            try:
+                verify(engine.parent, TC18_ENGINE_SHA256)
+            except (OSError, ValueError):
+                pass
+            else:
+                self.solver_path.setText(str(engine.parent))
+                self._check_solver()
+                return
+        folder = ""
+        while native is None:
+            folder = QFileDialog.getExistingDirectory(
+                self, "已选中求解器，未找到配套程序。请选择 DEFORM 安装目录、v11.0 或 3D", folder
+            )
             if not folder:
                 return
-            native = Path(folder)
+            native = resolve_native_directory(Path(folder))
+            if native is None:
+                QMessageBox.warning(
+                    self, "未找到匹配的 DEFORM V11 组件",
+                    f"所选目录：{folder}\n\n需要 3D 目录中的 V11 版 DEF_ARM.COM 和 DEF_PRE_64.EXE。"
+                    "请重新选择 DEFORM 安装目录，例如 SFTC/DEFORM/v11.0/3D。\n"
+                    "已保留选中的求解器，取消可退出导入。",
+                )
         self.set_busy(True, "正在复制并校验 V11 运行快照，请稍候")
 
         def ready(path):
+            QSettings().setValue("solverNative/v11", str(native))
             self.set_busy(False)
             self.solver_path.setText(str(path))
             if self.task_editor.task_id.text().strip():
