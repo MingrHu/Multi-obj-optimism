@@ -2259,3 +2259,37 @@ def test_dense_panels_fit_after_shrinking_window(monkeypatch, mode):
     finally:
         window.close()
         app.processEvents()
+
+
+def test_automation_page_separate_stage_counts(monkeypatch, tmp_path):
+    pytest.importorskip("PySide6")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QApplication
+    import json
+
+    module = importlib.import_module("work_platform.mobo_ui.app")
+    app = QApplication.instance() or QApplication([])
+    page = module.AutomationPage(module.QThreadPool.globalInstance(), multi=False)
+    path = tmp_path / "progress.json"
+    rows = [
+        dict(db_path="0/a.DB", solve="completed", validation="completed", extraction="completed"),
+        dict(db_path="1/b.DB", solve="completed", validation="failed", validation_error="gap"),
+        dict(db_path="2/c.DB", solve="completed", extraction="failed", extraction_error="disk"),
+        dict(db_path="3/d.DB", solve="review", solve_error="check"),
+        dict(db_path="4/e.DB", solve="failed", solve_error="fatal"),
+    ]
+    path.write_text(json.dumps({"db_files": rows}))
+    task = SimpleNamespace(process_info_file=path)
+    page.current_definition = lambda: SimpleNamespace(build=lambda *args, **kwargs: task)
+    page._run_done({"result": {"status": "completed_with_issues"}, "task": task})
+    assert page.progress.value() == 100
+    assert "已完成" in page.status_label.text() and "异常" in page.status_label.text()
+    assert "求解完成 3/5" in page.batch_summary.text()
+    page.issues_only.setChecked(True)
+    assert page.batch_table.rowCount() == 4
+    assert page.batch_table.item(0, 2).text() == "完成"
+    assert page.batch_table.item(0, 3).text() == "失败"
+    assert page.batch_table.item(0, 5).text() == "gap"
+    page.close()
+    app.processEvents()

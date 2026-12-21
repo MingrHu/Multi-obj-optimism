@@ -8,16 +8,20 @@ from __future__ import annotations
 
 import os
 import threading
+from datetime import datetime
+from pathlib import Path
 from enum import IntEnum
 from typing import Any, Callable, List, Optional, Sequence, Tuple
 
 from mobo.common.logging import logger
 from mobo.common.ring_control import STOP_STROKE
+from .dataset_format import format_dataset_row
 from .extract import extract_dataset, extract_dataset_row
 from .incremental import IncrementalDataset
 from .keyfile import derive_output_path, generate_key_files
 from .sampling import ParamRanges, generate_samples
-from .solver import DeformSolver, key_to_db_batch, recover_interrupted_db, tc18_controller
+from .solver import (BatchIssues, DeformSolver, _interprocess_lock, _output_stamp,
+                     key_to_db_batch, recover_interrupted_db, tc18_controller)
 from .execution_control import BatchStopped, batch_scope, current_control, check_stopped
 
 
@@ -28,6 +32,7 @@ class TaskStatus(IntEnum):
     RUNNING = 1
     FAILED = -1
     STOPPED = -2
+    ISSUES = 2
 
 
 def generate_sample_file(
@@ -122,6 +127,7 @@ class ForgingTask:
 
         # 任务运行时信息存放路径
         self.process_info_file = process_info_file
+        self.result_path = ""
 
         self.status: TaskStatus = TaskStatus.DONE
 
@@ -146,6 +152,9 @@ class ForgingTask:
                     check_stopped()
                 self.status = TaskStatus.DONE
                 logger.info(f"✅ {name} 完成")
+            except BatchIssues as exc:
+                self.status = TaskStatus.ISSUES
+                logger.warning(str(exc))
             except BatchStopped:
                 self.status = TaskStatus.STOPPED
             except Exception as exc:
@@ -201,6 +210,11 @@ class ForgingTask:
         """
         self.db_files = []
         pending: List[Tuple[str, str]] = []
+        protected = set()
+        if self.process_info_file and os.path.isfile(self.process_info_file):
+            progress = DeformSolver(process_info_file=self.process_info_file)._load_progress()
+            protected = {item["db_path"] for item in progress["db_files"]
+                         if item.get("done") or item.get("solve") in {"review", "running"}}
         # 根据生成的key文件的名称重建结果db文件的路径
         for i, key_file in enumerate(self.key_files):
             sample_index = self.sample_indices[i] if self.sample_indices else i
@@ -209,6 +223,8 @@ class ForgingTask:
             db_file = derive_output_path(key_file, db_dir, "", "DB")
             self.db_files.append(db_file)
             check_stopped()
+            if db_file in protected:
+                continue
             if not self.dry_run:
                 recover_interrupted_db(db_file)
             if not os.path.exists(db_file):
@@ -238,13 +254,11 @@ class ForgingTask:
                     self.incremental_output_file,
                 )
 
-            def on_completed(db_path: str) -> None:
+            def on_completed(db_path: str) -> list[str] | None:
                 if incremental_dataset is None:
                     return
                 local_index = self.db_files.index(db_path)
                 sample_index = self.sample_indices[local_index] if self.sample_indices else local_index
-                if incremental_dataset.is_completed(sample_index):
-                    return
                 incremental_dataset.mark_started(sample_index)
                 try:
                     row = extract_dataset_row(
@@ -253,6 +267,7 @@ class ForgingTask:
                         self.in_progress,
                     )
                     incremental_dataset.commit(sample_index, row)
+                    return format_dataset_row(row)
                 except Exception as exc:
                     incremental_dataset.mark_failed(sample_index, str(exc))
                     raise
@@ -265,16 +280,61 @@ class ForgingTask:
                 stroke_options = {"tc18": True}
             solver = DeformSolver(
                 max_parallel=self.max_parallel, process_info_file=self.process_info_file,
-                on_completed=on_completed, **stroke_options,
+                on_completed=on_completed if self.incremental else None, **stroke_options,
             )
             solver.run_all(self.db_files)
-            if tc18 and self.process_info_file and solver.pending_db_files(self.db_files):
-                raise RuntimeError("TC18 尚有未通过终态验收的工况，详见求解日志")
 
         thread = self._run_async("求解运行", work)
         if thread is not None:
             thread.join()  # 等待求解
         return 
+
+    def _extract_tracked(self) -> None:
+        """仅为通过验收的样本提取，完整数据集按原始样本顺序发布。"""
+        solver = DeformSolver(process_info_file=self.process_info_file)
+        items = {item["db_path"]: item for item in solver._load_progress()["db_files"]}
+        rows = []
+        for i, path in enumerate(self.db_files):
+            check_stopped()
+            item = items.get(path, {})
+            if not item.get("done") or item.get("validation") not in {"completed", "skipped"}:
+                continue
+            if item.get("db_stamp"):
+                current = _output_stamp(Path(path))
+                if not current or list(current) != item["db_stamp"]:
+                    solver.update_case(path, validation="failed", validation_error="DB 缺失或已被替换",
+                                       extraction="blocked", row=None)
+                    continue
+            if item.get("extraction") == "completed" and item.get("row"):
+                rows.append(item["row"])
+                continue
+            index = self.sample_indices[i] if self.sample_indices else i
+            solver.update_case(path, extraction="running", extraction_error="")
+            try:
+                row = format_dataset_row(extract_dataset_row(
+                    path, index, self.result_key_dir, self.param_table[i + 2],
+                    self.target_table, self.in_progress,
+                ))
+            except BatchStopped:
+                raise
+            except Exception as exc:
+                solver.update_case(path, extraction="failed", extraction_error=str(exc))
+                continue
+            solver.update_case(path, extraction="completed", row=row)
+            rows.append(row)
+        progress = solver._load_progress()
+        complete = len(rows) == len(self.db_files) and bool(rows)
+        progress["status"] = "completed" if complete else "completed_with_issues"
+        progress["errors"] = {
+            item["db_path"]: reason for item in progress["db_files"]
+            if (reason := item.get("solve_error") or item.get("validation_error") or item.get("extraction_error"))
+        }
+        solver._save_progress(progress)
+        if not complete:
+            raise BatchIssues(f"有效样本 {len(rows)}/{len(self.db_files)}，未发布不完整数据集")
+        name = datetime.now().strftime("%Y-%m-%d %H_%M_%S_result.txt")
+        self.result_path = os.path.join(self.result_txt_dir, name)
+        IncrementalDataset._atomic_text(self.result_path, "".join("\t".join(row) + "\n" for row in rows))
 
     def extract(self) -> Optional[threading.Thread]:
         """阶段三：从结果 DB 提取目标值，汇总数据集（异步）。"""
@@ -282,7 +342,11 @@ class ForgingTask:
         def work() -> None:
             if self.dry_run:
                 return
-            extract_dataset(
+            if self.process_info_file and os.path.isfile(self.process_info_file):
+                with _interprocess_lock(str(self.process_info_file) + ".batch.lock", blocking=False):
+                    self._extract_tracked()
+                return
+            self.result_path = extract_dataset(
                 self.db_files,
                 self.result_key_dir,
                 self.param_table,
@@ -296,6 +360,8 @@ class ForgingTask:
                 ),
             )
 
+        if self.status == TaskStatus.ISSUES:
+            self.status = TaskStatus.DONE
         thread = self._run_async("提取数据", work)
         if thread is not None:
             thread.join()  # 等待提取

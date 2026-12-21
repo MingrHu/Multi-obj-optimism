@@ -188,11 +188,15 @@ def run_multi_operation_task(
             try:
                 row = definition.extract_sample_row(task, sample_index)
                 dataset.commit(sample_index, row)
+                task.state["samples"][str(sample_index)].update(extraction="completed", extraction_error="")
+                task._save()
                 logger.info(
                     f"样本 {sample_index} 增量提取完成: columns={len(row)}, "
                     f"output={incremental_output_file}"
                 )
             except Exception as exc:
+                task.state["samples"][str(sample_index)].update(extraction="failed", extraction_error=str(exc))
+                task._save()
                 traceback_text = traceback.format_exc()
                 dataset.mark_failed(
                     sample_index,
@@ -212,11 +216,13 @@ def run_multi_operation_task(
         task_id, state_name=task_state_name, stage="solving", status="running"
     )
     result = task.run()
-    status = "finished" if result["status"] == "completed" else "failed"
+    status = "finished" if result["status"] == "completed" else result["status"]
+    if status == "finished" and any(item.get("extraction") == "failed" for item in result.get("samples", {}).values()):
+        status = "completed_with_issues"
     return task_store.update(
         task_id,
         state_name=task_state_name,
-        stage="completed" if status == "finished" else "failed",
+        stage="completed" if status in {"finished", "completed_with_issues"} else status,
         status=status,
         data={
             "workflow": result,
@@ -256,7 +262,12 @@ def run_multi_operation_extract(
     task_state_name = _task_state_name(sample_start, sample_end)
     task = _rebuild(task_id, sample_start, sample_end)
     definition = get_multi_operation_task_definition(task_id)
-    result_file = definition.extract_dataset(task, result_dir=result_dir)
+    from .solver import BatchIssues
+    try:
+        result_file = definition.extract_dataset(task, result_dir=result_dir)
+    except BatchIssues as exc:
+        return task_store.update(task_id, state_name=task_state_name, stage="extract",
+                                 status="completed_with_issues", data={"extraction_error": str(exc)})
     return task_store.update(
         task_id, state_name=task_state_name, stage="extract", status="finished",
         data={"result_file": result_file},

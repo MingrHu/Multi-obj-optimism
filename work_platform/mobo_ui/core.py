@@ -46,6 +46,7 @@ STATUS_VIEWS = {
     "running": StatusView("运行中", "info", True),
     "stopping": StatusView("正在停止", "warning", True),
     "stopped": StatusView("已停止", "warning", False),
+    "completed_with_issues": StatusView("已完成（有异常）", "warning", False),
     "finished": StatusView("已完成", "success", False),
     "failed": StatusView("失败", "danger", False),
 }

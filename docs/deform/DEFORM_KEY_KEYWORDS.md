@@ -648,6 +648,10 @@ Start, Stop and Resume Simulation（停止与继续）、Trouble Shooting Simula
 生成样本前校验 USRSUB 1 1、UENAME 1 4 第三项 avergs_、上模零初始行程及 MDSOBJ 合模条件。
 PDIE=2，DSMAX=0.02 mm，NSTEP=1000。终态按 MDSOBJ 2 3 3 2 检查两参考点 Z 向
 间距 2 mm 和上模正向行程 17.59426 mm，两项绝对容差均为 0.001 mm。
+TC18 达到间距限制时，本轮日志可仅出现 Simulation Module Indicates End of Simulation，
+无需同时出现 NORMAL STOP。迭代表头 ERROR NORM 和重划分指标 RELATIVE INTERFERENCE ERROR
+不作为故障。独立求解须确认本轮 DB 更新。缺少 MSG 或 32 位文本不单独判失败，快照仍检查实际引擎身份。
+求解完成后另行核验 DB 末步终态和组织变量，校验异常保留求解完成标记。
 
 ### 本地验证与求解
 
@@ -709,8 +713,8 @@ python tools/check_tc18_runtime.py .tools/tc18_x86/3D --key data/AUTO/single/tc1
 
 #### 批处理验收与输出
 
-批处理校验本轮 LOG 的结束标志和 MSG 更新。异常停止、步号不一致等致命错误优先于结束标志。
-求解或增量提取失败时，调度器等待已调度的任务结束，在进度文件记录失败路径并报告失败。
+异常停止、步号不一致、重划分失败等明确故障优先于结束标志。缺少本轮结束证据、DB 未更新、引擎身份异常时标记待检查。
+调度结束后逐样本记录异常阶段和原因，只有明确求解失败的工况自动进入重试队列。
 已完成求解但提取失败的样本可续跑后处理。DB 更新后重导出 KEY，
 整批提取全部成功后才发布无表头数据集，避免缺行。
 

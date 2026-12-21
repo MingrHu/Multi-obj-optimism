@@ -146,3 +146,36 @@ def test_find_native_from_parent_and_config(tmp_path, monkeypatch):
     assert runtime.native_directory() == native
     (native / "DEF_ARM.COM").write_bytes(b"wrong")
     assert runtime.native_directory() is None
+
+
+@pytest.mark.parametrize("failure", ["", "??? Error: Border Extraction Failed", "FATAL ERROR",
+                                     "Border Extraction Failed", "ABNORMAL STOP", "License Error"])
+def test_tc18_distance_stop_after_remeshing(package, tmp_path, monkeypatch, failure):
+    work = tmp_path / "work"
+    db = work / "trial.DB"
+    checked = []
+    monkeypatch.setattr(solver, "validate_tc18_db", checked.append)
+
+    def launch(args, **kwargs):
+        kwargs["stdout"].write((
+            "Running 32bit simulation\nNUMBER  ERROR NORM  ERROR NORM\n"
+            "PROGRAM STOPPED FOR REMESHING!\nTHE RELATIVE INTERFERENCE ERROR 0.7071144\n"
+            "Running 32bit simulation\nUPDATED TIME/STROKE = 0.801196 17.594260\n"
+            "PROGRAM STOPPED!\nTHE DISTANCE BETWEEN TWO OBJECTS ( 2 3): 2.0 "
+            "HAS REACHED THE SPECIFIED LIMIT 2.0\n"
+            f"{failure}\n*** INFO: Simulation Module Indicates End of Simulation\n"
+        ).encode())
+        db.write_bytes(b"updated")
+        db.with_suffix(".MSG").write_bytes(b"steps")
+        return SimpleNamespace(pid=123, wait=lambda: 0xFFFFFFFF)
+
+    monkeypatch.setattr(solver.subprocess, "Popen", launch)
+    with runtime.runtime_scope(BatchControl(), str(package), str(work), False):
+        db.write_bytes(b"new")
+        if failure:
+            with pytest.raises(RuntimeError, match="错误|未正常结束"):
+                solver.solve_db_sync(str(db), tc18=True)
+            assert not checked
+        else:
+            solver.solve_db_sync(str(db), tc18=True)
+            assert checked == [str(db)]

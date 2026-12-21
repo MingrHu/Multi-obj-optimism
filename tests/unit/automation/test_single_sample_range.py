@@ -125,3 +125,31 @@ def test_extract_can_rebuild_selected_db_list_without_generate(setup_task, monke
         ["1001.000000", "1.000000", "100.000000"],
         ["1001.010000", "1.010000", "101.000000"],
     ]
+
+
+def test_partial_extraction_reuses_rows_without_solving(setup_task, monkeypatch):
+    definition, sample = setup_task
+    task = definition.build(sample, sample_start=100, sample_end=103)
+    task.load_samples_into_table()
+    task.prepare_db_files()
+    progress = DeformSolver(process_info_file=task.process_info_file)
+    progress._init_progress(task.db_files)
+    for path in task.db_files:
+        progress._mark_done(path)
+    calls = []
+
+    def extract_row(db, index, *args):
+        calls.append(index)
+        if index == 101 and calls.count(index) == 1:
+            raise RuntimeError("temporary export failure")
+        return [index]
+
+    monkeypatch.setattr(pipeline, "extract_dataset_row", extract_row)
+    task.extract()
+    assert task.status == TaskStatus.ISSUES and not task.result_path
+    assert progress.pending_db_files(task.db_files) == []
+    assert progress._load_progress()["db_files"][1]["extraction"] == "failed"
+    task.extract()
+    assert task.status == TaskStatus.DONE
+    assert calls == [100, 101, 102, 101]
+    assert Path(task.result_path).read_text().split() == ["100.000000", "101.000000", "102.000000"]

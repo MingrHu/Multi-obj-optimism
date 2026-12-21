@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional
 from mobo.common import task_store
 from mobo.common.logging import logger
 from mobo.common.paths import task_dir
-from .pipeline import ForgingTask, generate_sample_file
+from .pipeline import ForgingTask, TaskStatus, generate_sample_file
 
 _KIND = "automation"
 
@@ -229,6 +229,12 @@ def run_execution_step(task_id: str, **overrides: Any) -> Dict[str, str]:
         task = _rebuild_task(task_id, overrides)
         task.generate_keys()
         task.run_solver()
+        outcome = getattr(task, "status", TaskStatus.DONE)
+        if outcome == TaskStatus.ISSUES:
+            task_store.update(task_id, stage="run_solver", status="completed_with_issues")
+            return {"task_id": task_id, "status": "completed_with_issues", "message": "批次结束，部分工况需检查"}
+        if outcome in (TaskStatus.FAILED, TaskStatus.STOPPED):
+            raise RuntimeError("任务中断，请查看运行日志")
         task_store.update(task_id, stage="run_solver", status="finished",
                           data={
                               "db_file_count": len(task.db_files),
@@ -272,6 +278,12 @@ def run_extract_data(task_id: str, **overrides: Any) -> Dict[str, str]:
         task.load_samples_into_table()
         task.prepare_db_files()  # 按结果 DB 目录约定重建 db_files
         task.extract()
+        outcome = getattr(task, "status", TaskStatus.DONE)
+        if outcome == TaskStatus.ISSUES:
+            task_store.update(task_id, stage="extract", status="completed_with_issues")
+            return {"task_id": task_id, "status": "completed_with_issues", "message": "批次结束，部分工况需检查"}
+        if outcome in (TaskStatus.FAILED, TaskStatus.STOPPED):
+            raise RuntimeError("任务中断，请查看运行日志")
         task_store.update(task_id, stage="extract", status="finished",
                           data={"result_dir": task.result_txt_dir})
         return _result(task_id, True, "数据提取完成")

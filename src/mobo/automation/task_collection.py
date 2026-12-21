@@ -20,6 +20,9 @@ from .extract import export_saved_step_keys
 from .keyfile import read_key_frames
 from .multi_operation import MultiOperationTask, Operation, generate_multi_operation_samples
 from .pipeline import ForgingTask, generate_sample_file
+from .incremental import IncrementalDataset
+from .solver import BatchIssues
+from .execution_control import BatchStopped, check_stopped
 
 
 @dataclass(frozen=True)
@@ -190,21 +193,33 @@ class MultiOperationTaskDefinition:
         output = destination / (
             datetime.now().strftime("%Y-%m-%d %H_%M_%S") + "_result.txt"
         )
-        with output.open("w", encoding="utf-8") as stream:
-            sample_indices = getattr(task, "sample_indices", range(len(task.samples)))
-            for sample_index in sample_indices:
-                sample = task.samples[sample_index]
-                state = task.state["samples"][str(sample_index)]
-                if state.get("status") != "completed":
-                    continue
-                key_files = self._completed_key_files(task, sample_index) # type: ignore
-                try:
-                    targets = self.extract_targets(key_files)
-                    row = [*sample, *targets.values()]
-                    stream.write("\t".join(format_dataset_row(row)) + "\n")
-                    stream.flush()
-                except Exception as exc:
-                    logger.error(f"样本 {sample_index} 数据提取失败: {exc}")
+        rows = []
+        sample_indices = getattr(task, "sample_indices", range(len(task.samples)))
+        for sample_index in sample_indices:
+            check_stopped()
+            state = task.state["samples"][str(sample_index)]
+            if state.get("status") != "completed":
+                continue
+            if state.get("extraction") == "completed" and state.get("row"):
+                rows.append(state["row"])
+                continue
+            try:
+                row = format_dataset_row(self.extract_sample_row(task, sample_index))
+                state.update(extraction="completed", extraction_error="", row=row)
+                rows.append(row)
+            except BatchStopped:
+                raise
+            except Exception as exc:
+                state.update(extraction="failed", extraction_error=str(exc))
+                logger.error(f"样本 {sample_index} 数据提取失败: {exc}")
+            if isinstance(task, MultiOperationTask):
+                task._save()
+        if isinstance(task, MultiOperationTask):
+            task.state["status"] = "completed" if rows and len(rows) == len(sample_indices) else "completed_with_issues"
+            task._save()
+        if not rows or len(rows) != len(sample_indices):
+            raise BatchIssues(f"有效样本 {len(rows)}/{len(sample_indices)}，未发布不完整数据集")
+        IncrementalDataset._atomic_text(str(output), "".join("\t".join(row) + "\n" for row in rows))
         return str(output)
 
     def extract_sample_row(

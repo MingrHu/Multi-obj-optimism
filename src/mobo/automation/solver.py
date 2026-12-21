@@ -340,11 +340,21 @@ def validate_tc18_db(db_path: str) -> None:
         terminal_metrics(key.read_text(encoding="utf-8").splitlines())
 
 
+class SolveFailure(RuntimeError):
+    """明确的求解器故障，可在下一次继续时重新提交。"""
+
+
+class BatchIssues(RuntimeError):
+    """调度已结束，个别样本需要处理。"""
+
+
 def solve_db_sync(db_path: str, *, required_stroke: tuple[str, int, float] | None = None,
-                  tc18: bool = False) -> None:
+                  tc18: bool = False, validate: bool = True) -> None:
     """同一数据库仅允许一个求解器，取消仅作用于登记的进程树。"""
     with _interprocess_lock(db_path + ".run.lock", blocking=False):
         _solve_db_sync_unlocked(db_path, required_stroke=required_stroke, tc18=tc18)
+        if validate:
+            _validate_result(db_path, tc18, required_stroke)
 
 
 _FATAL_LOG = re.compile(
@@ -369,20 +379,23 @@ def _check_solver_output(log: Path, message: Path, old_log: bytes,
     text = log.read_bytes().removeprefix(old_log).decode("utf-8", errors="ignore")
     failure = _FATAL_LOG.search(text)
     if failure:
-        raise RuntimeError(f"DEFORM 求解未正常结束 {failure.group().strip()}: {log}")
-    if tc18 and re.search(r"\bERROR\b", text, re.I):
-        raise RuntimeError(f"TC18 运行日志包含 ERROR: {log}")
-    if tc18 and "32bit simulation" not in text.lower():
-        raise RuntimeError(f"TC18 未确认 32 位求解: {log}")
+        raise SolveFailure(f"DEFORM 求解未正常结束 {failure.group().strip()}: {log}")
+    failure = re.search(
+        r"(?im)^.*(?:\?{3}\s*error\s*:|\blicense error\b|\b(?:border extraction|remeshing|"
+        r"mesh generation|interpolation|simulation) failed\b).*$", text)
+    if failure:
+        raise SolveFailure(f"DEFORM 求解错误 {failure.group().strip()}: {log}")
+    if tc18 and re.search(r"\b64bit simulation\b", text, re.I):
+        raise RuntimeError(f"求解器位数不符，请检查：{log}")
     if not re.search(r"\bNORMAL STOP\b|Simulation Module Indicates End of Simulation", text, re.I):
         raise RuntimeError(f"DEFORM 求解未正常结束或日志未更新，请检查: {log}")
     stamp = _output_stamp(message)
-    if not stamp or not stamp[1] or stamp == old_message:
+    if not tc18 and (not stamp or not stamp[1] or stamp == old_message):
         raise RuntimeError(f"DEFORM 未产生求解消息，不能判定模拟完成: {message}")
 
 
 def _solve_db_sync_unlocked(db_path: str, *, required_stroke=None, tc18: bool = False) -> None:
-    """同步求解单个 DB，并以进程返回码和 LOG 的 NORMAL STOP 判定成功。"""
+    """同步求解单个 DB，校验本轮输出与任务要求的终态。"""
     work_dir = os.path.dirname(os.path.abspath(db_path))
     runtime = _runtime()
     if runtime:
@@ -404,8 +417,8 @@ def _solve_db_sync_unlocked(db_path: str, *, required_stroke=None, tc18: bool = 
     message = Path(work_dir) / (stem + ".MSG")
     old_log = log.read_bytes() if log.is_file() else b""
     old_message = _output_stamp(message)
+    old_db = _output_stamp(Path(db_path))
     if runtime:
-        old_db = _output_stamp(Path(db_path))
         if not old_db or not old_db[1]:
             raise RuntimeError("独立求解缺少有效 DB")
         with log.open("ab") as output:
@@ -438,16 +451,16 @@ def _solve_db_sync_unlocked(db_path: str, *, required_stroke=None, tc18: bool = 
             if control.event.is_set():
                 Path(os.path.join(work_dir, ".mobo_interrupted")).touch()
     check_stopped()
-    if runtime:
-        # V11 ARM returns DWORD(-1) even for a completed batch.
+    if return_code and not (runtime and return_code == 0xFFFFFFFF):
+        raise SolveFailure(f"DEFORM 求解器退出码为 {return_code}")
+    _check_solver_output(log, message, old_log, old_message, tc18 or bool(runtime))
+    if runtime or tc18 or old_db:
         new_db = _output_stamp(Path(db_path))
         if not new_db or not new_db[1] or new_db == old_db:
-            raise RuntimeError(f"独立求解未更新 DB：{db_path}")
-        if b"NORMAL STOP" not in log.read_bytes().removeprefix(old_log).upper():
-            raise RuntimeError(f"独立求解未正常结束：{log}")
-    if return_code and not (runtime and return_code == 0xFFFFFFFF):
-        raise RuntimeError(f"DEFORM 求解器退出码为 {return_code}")
-    _check_solver_output(log, message, old_log, old_message, tc18 or bool(runtime))
+            raise RuntimeError(f"求解未更新 DB：{db_path}")
+
+
+def _validate_result(db_path, tc18, required_stroke):
     if tc18:
         validate_tc18_db(db_path)
     if required_stroke is not None:
@@ -546,7 +559,7 @@ class DeformSolver:
     """
 
     def __init__(self, max_parallel: int = 12,process_info_file:str = "",
-                 on_completed: Callable[[str], None] | None = None,
+                 on_completed: Callable[[str], list[str] | None] | None = None,
                  required_stroke: tuple[str, int, float] | None = None,
                  tc18: bool = False) -> None:
         """
@@ -571,7 +584,7 @@ class DeformSolver:
             return self._running
 
     def _load_progress(self) -> dict:
-        """读取求解进度文件；不存在或损坏则返回空进度。
+        """读取求解进度文件；首次建立时返回空进度，损坏时禁止自动重算。
 
         进度 schema::
 
@@ -596,9 +609,13 @@ class DeformSolver:
             return empty
         try:
             with open(self.process_info_file, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except (json.JSONDecodeError, OSError):
-            return empty
+                progress = json.load(f)
+            if (not isinstance(progress, dict) or not isinstance(progress.get("db_files"), list)
+                    or progress.get("total") != len(progress["db_files"])):
+                raise RuntimeError("求解进度缺少工况清单，已暂停自动提交")
+            return progress
+        except (json.JSONDecodeError, OSError) as exc:
+            raise RuntimeError("求解进度无法读取，请检查进度文件，已暂停自动提交") from exc
 
     def _init_progress(self, db_paths: List[str]) -> dict:
         """按待求解 DB 列表初始化/合并进度。
@@ -614,7 +631,11 @@ class DeformSolver:
         for p in db_paths:
             old = prev_items.get(p, {})
             db_files.append({
+                **old,
                 "db_path": p,
+                "solve": old.get("solve", "pending"),
+                "validation": old.get("validation", "pending"),
+                "extraction": old.get("extraction", "pending"),
                 "done": bool(old.get("done")),
                 "started_at": old.get("started_at", ""),
                 "finished_at": old.get("finished_at", ""),
@@ -652,7 +673,7 @@ class DeformSolver:
             progress = self._load_progress()
             for item in progress.get("db_files", []):
                 if item["db_path"] == db_path:
-                    item["stopped"] = False
+                    item.update(solve="running", solve_error="", stopped=False)
                     item["started_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
             progress["status"] = "running"
             progress["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -666,10 +687,12 @@ class DeformSolver:
             progress = self._load_progress()
             for item in progress.get("db_files", []):
                 if item["db_path"] == db_path:
-                    item["done"] = True
+                    item.update(done=True, solve="completed", solve_error="",
+                                db_stamp=_output_stamp(Path(db_path)),
+                                validation="pending" if self.tc18 or self.required_stroke else "skipped")
                     item["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
             progress["completed"] = sum(1 for it in progress["db_files"] if it["done"])
-            progress["status"] = ("completed" if progress["completed"] == len(progress["db_files"]) else "running")
+            progress["status"] = "running"
             progress["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
             self._save_progress(progress)
 
@@ -692,7 +715,7 @@ class DeformSolver:
         """
         done = {
             item["db_path"] for item in self._load_progress().get("db_files", [])
-            if item.get("done")
+            if item.get("done") or item.get("solve", "pending") not in {"pending", "failed", "stopped"}
         }
         return [p for p in db_paths if p not in done]
 
@@ -710,21 +733,29 @@ class DeformSolver:
         :param work_dir: 工作目录
         :param db_key: 进度文件中记录的完整 DB 路径（完成后据此标记 done）
         """
+        path = db_key or db_path
         try:
             check_stopped()
-            self._mark_started(db_key or db_path)
-            if self.tc18:
-                solve_db_sync(db_key or db_path, tc18=True)
-            elif self.required_stroke is None:
-                solve_db_sync(db_key or db_path)
-            else:
-                solve_db_sync(db_key or db_path, required_stroke=self.required_stroke)
-            logger.info(f"当前任务计算完成！请查看 {db_path} 结果")
-            self._mark_done(db_key or db_path)
-            if self.on_completed is not None:
-                self.on_completed(db_key or db_path)
+            self._mark_started(path)
+            try:
+                if self.tc18:
+                    solve_db_sync(path, tc18=True, validate=False)
+                else:
+                    solve_db_sync(path)
+            except BatchStopped:
+                self.update_case(path, solve="stopped", stopped=True)
+                return
+            except Exception as exc:
+                state = "failed" if isinstance(exc, SolveFailure) else "review"
+                self.update_case(path, solve=state, solve_error=str(exc))
+                self._record_failure(path, exc)
+                return
+            self._mark_done(path)
+            self.finish_case(path)
+        except BatchStopped:
+            return
         except Exception as exc:
-            self._record_failure(db_key or db_path, exc)
+            self._record_failure(path, exc)
         finally:
             with self._lock:
                 self._running -= 1
@@ -745,6 +776,7 @@ class DeformSolver:
         try:
             thread.start()
         except Exception as exc:
+            self.update_case(db_key or db_path, solve="review", solve_error=str(exc))
             self._record_failure(db_key or db_path, exc)
             with self._lock:
                 self._running -= 1
@@ -752,33 +784,55 @@ class DeformSolver:
     def _record_failure(self, path: str, exc: Exception) -> None:
         with self._lock:
             self._failures[path] = str(exc)
-        logger.error(f"求解或后处理失败 {path}: {exc}")
+        logger.error(f"工况异常 {path}: {exc}")
 
     def _raise_failures(self) -> None:
         if not self._failures:
             return
         progress = self._load_progress()
-        progress.update(status="failed", errors=self._failures)
+        progress.update(status="completed_with_issues", errors=self._failures)
         self._save_progress(progress)
         first = next(iter(self._failures))
-        raise RuntimeError(f"{len(self._failures)} 个工况失败，首个为 {first}: {self._failures[first]}")
+        raise BatchIssues(f"{len(self._failures)} 个工况异常，首个为 {first}: {self._failures[first]}")
 
-    def _revalidate_completed(self, progress: dict) -> None:
-        if self.tc18 or self.required_stroke is not None:
+    def update_case(self, path, **fields):
+        if not self.process_info_file:
+            return
+        with self._lock:
+            progress = self._load_progress()
             for item in progress["db_files"]:
-                if not item.get("done"):
-                    continue
-                try:
-                    if self.tc18:
-                        validate_tc18_db(item["db_path"])
-                    elif self.required_stroke is not None:
-                        validate_db_stroke(item["db_path"], self.required_stroke)
-                except Exception as exc:
-                    item["done"] = False
-                    item["validation_error"] = str(exc)
-                    progress["completed"] = sum(bool(row.get("done")) for row in progress["db_files"])
+                if item["db_path"] == path:
+                    item.update(fields)
                     self._save_progress(progress)
-                    raise
+                    return
+
+    def finish_case(self, path, item=None):
+        """终态与提取错误只更新各自阶段，不撤销已完成的求解。"""
+        item = item or {}
+        if (self.tc18 or self.required_stroke is not None) and item.get("validation") != "completed":
+            check_stopped()
+            self.update_case(path, validation="running", validation_error="")
+            try:
+                _validate_result(path, self.tc18, self.required_stroke)
+            except BatchStopped:
+                raise
+            except Exception as exc:
+                self.update_case(path, validation="failed", validation_error=str(exc), extraction="blocked", extraction_error="", row=None)
+                self._record_failure(path, exc)
+                return
+            self.update_case(path, validation="completed", extraction="pending")
+        if self.on_completed is None or item.get("extraction") == "completed":
+            return
+        check_stopped()
+        self.update_case(path, extraction="running", extraction_error="")
+        try:
+            row = self.on_completed(path)
+            self.update_case(path, extraction="completed", row=row)
+        except BatchStopped:
+            raise
+        except Exception as exc:
+            self.update_case(path, extraction="failed", extraction_error=str(exc))
+            self._record_failure(path, exc)
 
     def run_all(self, db_paths: List[str]) -> None:
         """按最大并行数调度求解全部 DB 文件，直至全部完成。
@@ -788,20 +842,31 @@ class DeformSolver:
 
         :param db_paths: 待求解的 DB 文件路径列表
         """
+        if not self.process_info_file:
+            return self._run_batch(db_paths)
+        with _interprocess_lock(str(self.process_info_file) + ".batch.lock", blocking=False):
+            self._run_batch(db_paths)
+
+    def _run_batch(self, db_paths):
         self._failures.clear()
         progress = self._init_progress(db_paths)
-        self._revalidate_completed(progress)
-        if self.on_completed is not None:
-            completed = {
-                item["db_path"] for item in self._load_progress().get("db_files", [])
-                if item.get("done")
-            }
-            for db_path in db_paths:
-                if db_path in completed:
-                    try:
-                        self.on_completed(db_path)
-                    except Exception as exc:
-                        self._record_failure(db_path, exc)
+        for item in progress["db_files"]:
+            path = item["db_path"]
+            if item["done"]:
+                stamp = item.get("db_stamp")
+                current = _output_stamp(Path(path))
+                if stamp and (current is None or list(current) != stamp):
+                    reason = "已求解 DB 缺失或被替换，请检查工作区"
+                    self.update_case(path, validation="failed", validation_error=reason, extraction="blocked", row=None)
+                    self._record_failure(path, RuntimeError(reason))
+                    continue
+                if item.get("validation") == "completed" and item.get("extraction") == "completed":
+                    continue
+                self.finish_case(path, item)
+            elif item["solve"] not in {"pending", "failed", "stopped"}:
+                reason = item.get("solve_error") or "上次求解未确认结束，请检查 DB 和日志"
+                self.update_case(path, solve="review", solve_error=reason)
+                self._record_failure(path, RuntimeError(reason))
         pending = self.pending_db_files(db_paths)
 
         task_queue: Queue = Queue()
@@ -836,6 +901,10 @@ class DeformSolver:
             # 防止过快提交导致计数尚未更新
             control.event.wait(5) if control is not None else time.sleep(5)
         self._raise_failures()
+        if self.process_info_file:
+            progress = self._load_progress()
+            progress.update(status="completed", errors={})
+            self._save_progress(progress)
 
 
 __all__ = [

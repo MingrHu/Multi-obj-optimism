@@ -408,20 +408,22 @@ def test_short_or_missing_final_stroke_is_not_accepted(monkeypatch, data):
         solver.validate_db_stroke("sample.DB", ("3", 1, 14.5001))
 
 
-def test_stroke_failure_prevents_done_and_completion_callback(monkeypatch):
-    complete = []
-    s = solver.DeformSolver(required_stroke=("3", 1, 14.5001), on_completed=complete.append)
-    s._running = 1
-    marked = []
-    monkeypatch.setattr(s, "_mark_done", marked.append)
+def test_failed_validation_keeps_completed_solver(monkeypatch, tmp_path):
+    completed = []
+    batch = solver.DeformSolver(process_info_file=str(tmp_path / "progress.json"),
+                                required_stroke=("3", 1, 14.5001), on_completed=completed.append)
+    batch._init_progress(["sample.DB"])
+    batch._running = 1
+    monkeypatch.setattr(solver, "solve_db_sync", lambda db: None)
 
-    def fail(db, *, required_stroke):
-        assert required_stroke == ("3", 1, 14.5001)
+    def fail(db, required):
         raise RuntimeError("未完成目标行程")
 
-    monkeypatch.setattr(solver, "solve_db_sync", fail)
-    s._solve_one("sample.DB", "")
-    assert not marked and not complete and s.running == 0
+    monkeypatch.setattr(solver, "validate_db_stroke", fail)
+    batch._solve_one("sample.DB", "")
+    item = batch._load_progress()["db_files"][0]
+    assert item["done"] and item["validation"] == "failed"
+    assert not completed and batch.running == 0
 
 
 @pytest.mark.parametrize("valid", [True, False])
@@ -447,8 +449,9 @@ def test_resumed_completed_db_is_revalidated_before_reuse(monkeypatch, tmp_path,
         with pytest.raises(RuntimeError, match="未完成目标行程"):
             s.run_all(["sample.DB"])
         state = json.loads(state_file.read_text(encoding="utf-8"))
-        assert state["completed"] == 0
-        assert not state["db_files"][0]["done"]
+        assert state["completed"] == 1
+        assert state["db_files"][0]["done"]
+        assert state["db_files"][0]["validation"] == "failed"
         assert "未完成目标行程" in state["db_files"][0]["validation_error"]
     assert calls == [("sample.DB", ("3", 1, 14.5001))]
 
@@ -507,15 +510,16 @@ def test_solver_rejects_stale_or_failed_output(tmp_path, extra):
         solver._check_solver_output(log, msg, old, None, False)
     log.write_bytes(old + b"32bit simulation\n0 errors\nNORMAL STOP")
     solver._check_solver_output(log, msg, old, None, True)
+    solver._check_solver_output(log, msg, old, solver._output_stamp(msg), True)
     with pytest.raises(RuntimeError, match="求解消息"):
-        solver._check_solver_output(log, msg, old, solver._output_stamp(msg), True)
+        solver._check_solver_output(log, msg, old, solver._output_stamp(msg), False)
 
 
 @pytest.mark.parametrize("stage", ["solver", "post"])
 def test_batch_reports_failure_and_keeps_valid_results(tmp_path, monkeypatch, stage):
     def fail(path):
         if path == "bad.DB":
-            raise RuntimeError("bad case")
+            raise solver.SolveFailure("bad case")
 
     monkeypatch.setattr(solver.time, "sleep", lambda _: None)
     monkeypatch.setattr(solver, "solve_db_sync", fail if stage == "solver" else lambda _: None)
@@ -523,11 +527,48 @@ def test_batch_reports_failure_and_keeps_valid_results(tmp_path, monkeypatch, st
     with pytest.raises(RuntimeError, match="bad.DB"):
         batch.run_all(["bad.DB", "good.DB"])
     state = batch._load_progress()
-    assert state["status"] == "failed" and state["errors"] == {"bad.DB": "bad case"}
+    assert state["status"] == "completed_with_issues" and state["errors"] == {"bad.DB": "bad case"}
     assert state["completed"] == (1 if stage == "solver" else 2)
-    monkeypatch.setattr(solver, "solve_db_sync", lambda _: None)
+    retried = []
+    monkeypatch.setattr(solver, "solve_db_sync", retried.append)
     batch.on_completed = lambda _: None
     batch.run_all(["bad.DB", "good.DB"])
+    assert retried == (["bad.DB"] if stage == "solver" else [])
     assert batch._load_progress()["completed"] == 2
     with pytest.raises(ValueError, match="并行"):
         solver.DeformSolver(0)
+
+def test_mixed_batch_only_retries_proven_failure(tmp_path, monkeypatch):
+    calls = []
+    extractions = []
+    paths = ["success", "crash", "unknown", "invalid", "post"]
+    monkeypatch.setattr(solver.time, "sleep", lambda _: None)
+
+    def run(path, **kwargs):
+        calls.append(path)
+        if path == "crash" and calls.count(path) == 1:
+            raise solver.SolveFailure("FATAL ERROR")
+        if path == "unknown":
+            raise RuntimeError("missing log")
+
+    def validate(path):
+        if path == "invalid":
+            raise ValueError("wrong stroke")
+
+    def extract(path):
+        extractions.append(path)
+        if path == "post" and extractions.count(path) == 1:
+            raise RuntimeError("export failed")
+
+    monkeypatch.setattr(solver, "solve_db_sync", run)
+    monkeypatch.setattr(solver, "validate_tc18_db", validate)
+    for _ in range(2):
+        batch = solver.DeformSolver(2, str(tmp_path / "state.json"), extract, tc18=True)
+        with pytest.raises(solver.BatchIssues):
+            batch.run_all(paths)
+    assert sorted(calls) == sorted(paths + ["crash"])
+    assert sorted(extractions) == ["crash", "post", "post", "success"]
+    items = batch._load_progress()["db_files"]
+    assert items[2]["solve"] == "review"
+    assert items[3]["done"] and items[3]["validation"] == "failed"
+    assert items[4]["extraction"] == "completed"

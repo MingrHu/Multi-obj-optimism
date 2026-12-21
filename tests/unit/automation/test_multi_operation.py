@@ -495,3 +495,37 @@ def test_stop_in_multi_solver_skips_next_operation_and_remaining_samples(tmp_pat
     assert state['samples']['0']['operations']['1']['phase'] == 'solving'
     assert all(row['operations']['2']['status'] != 'completed' for row in state['samples'].values())
     assert state['completed'] == 0
+
+
+@pytest.mark.parametrize("stage", ["unknown", "validation", "export", "crash"])
+def test_multi_resubmits_only_explicit_failure(stage, tmp_path, monkeypatch):
+    from mobo.automation.solver import SolveFailure
+
+    samples = tmp_path / "two.tsv"
+    samples.write_text("910\t810\n")
+    ops = _operations(tmp_path)
+    ops[0]["enable_grain"] = stage == "validation"
+    task = MultiOperationTask("retry", str(samples), ops, str(tmp_path / "runs"),
+                              keep_checkpoints=False)
+    task.state["samples"]["0"]["operations"]["2"]["status"] = "completed"
+    monkeypatch.setattr(multi_operation_module, "key_to_db", lambda key, db: Path(db).write_bytes(b"db"))
+    calls = []
+
+    def solve(db):
+        calls.append(db)
+        if stage == "unknown":
+            raise RuntimeError("no completion evidence")
+        if stage == "crash":
+            raise SolveFailure("FATAL ERROR")
+
+    def export(db, key, step):
+        if stage == "export":
+            raise OSError("disk full")
+        Path(key).write_text("terminal")
+
+    monkeypatch.setattr(multi_operation_module, "solve_db_sync", solve)
+    monkeypatch.setattr(multi_operation_module, "db_to_key", export)
+    monkeypatch.setattr(multi_operation_module, "_has_grain_state", lambda _: False)
+    for _ in range(2):
+        assert task.run()["status"] == "completed_with_issues"
+    assert len(calls) == (2 if stage == "crash" else 1)
