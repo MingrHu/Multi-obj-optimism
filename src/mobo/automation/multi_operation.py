@@ -571,28 +571,87 @@ class MultiOperationTask:
         self._prepare_transition(sample_index, operation_index, operation_dir,
                                  db_path, previous_terminal)
 
+    def _prepare_operation_db(
+        self, sample_index: int, operation_index: int, op_state: Dict[str, Any],
+        operation_dir: str, db_path: str,
+    ) -> None:
+        if op_state.get("solve") in {"review", "running"}:
+            raise RuntimeError(op_state.get("error") or "上次求解未确认结束，请检查 DB 和日志")
+        if op_state.get("solve") == "completed" and not os.path.isfile(db_path):
+            raise RuntimeError("已完成求解的 DB 缺失，请检查工作区")
+        if not self.dry_run and op_state.get("solve") != "completed":
+            recover_interrupted_db(db_path)
+        phase = op_state.get("phase", "pending")
+        if (
+            phase in {"pending", "preparing"}
+            or (phase == "failed" and op_state.get("failed_phase") == "preparing")
+            or not os.path.exists(db_path)
+        ):
+            self._set_operation(sample_index, operation_index, status="running",
+                                phase="preparing", error="",
+                                attempts=int(op_state.get("attempts", 0)) + 1)
+            if operation_index == 1:
+                self._prepare_first(sample_index, db_path)
+            else:
+                self._prepare_following(sample_index, operation_index, operation_dir, db_path)
+            self._set_operation(sample_index, operation_index, phase="prepared")
+        if not os.path.exists(db_path):
+            raise FileNotFoundError(
+                f"工步 {operation_index} 准备完成后未生成结果 DB: {db_path}"
+            )
+
+    def _solve_and_export(
+        self, sample_index: int, operation_index: int, op_state: Dict[str, Any],
+        db_path: str, terminal: str,
+    ) -> None:
+        operation = self.operations[operation_index - 1]
+        phase = op_state.get("phase", "prepared")
+        solver_completed = op_state.get("solve") == "completed" or phase == "exporting" or (
+            phase == "failed" and op_state.get("failed_phase") == "exporting"
+        )
+        if not solver_completed:
+            self._set_operation(
+                sample_index, operation_index,
+                status="running", phase="solving", solve="running", error="",
+            )
+            solve_db_sync(db_path)
+            self._set_operation(
+                sample_index, operation_index,
+                status="running", phase="exporting",
+                solver_completed_at=_now(), solve="completed",
+            )
+        # 终态 KEY 文件 用于结果获取以及后续工步换模
+        self._set_operation(sample_index, operation_index, phase="exporting",
+                            solve="completed", extraction="running", error="")
+        db_to_key(db_path, terminal, "")
+        self._set_operation(sample_index, operation_index, phase="validating",
+                            extraction="completed", validation="running")
+        # 下一个工步
+        next_operation = (
+            self.operations[operation_index] if operation_index < len(self.operations) else None
+        )
+        # 部分KEY文件缺失晶粒组织设置 必须在初始KEY文件手动设置 在后续工步中直接从前序DB中继承晶粒组织状态
+        # 后续阶段的模板KEY只提供模具几何、接触关系、运动停止条件等
+        grain_required = bool(operation.get("enable_grain")) or bool(
+            next_operation and next_operation.get("enable_grain")
+        )
+        if grain_required and not _has_grain_state(terminal):
+            raise RuntimeError(
+                f"工步 {operation_index} 终态 KEY 缺少工件 GRAIN 状态: {terminal}"
+            )
+
     def _run_sample(self, sample_index: int) -> None:
         """多工步核心处理函数逻辑"""
         sample_dir = os.path.join(self.work_dir, str(sample_index))
         os.makedirs(sample_dir, exist_ok=True)
         sample_state = self.state["samples"][str(sample_index)]
         sample_state["status"] = "running"
-        # {
-        #   "status": "running",
-        #   "current_operation": 2,
-        #   "operations": {
-        #     "1": {"status": "completed"},
-        #     "2": {"status": "running"},
-        #     "3": {"status": "pending"}
-        #   }
-        # }
         self._save()
         logger.info(f"样本 {sample_index + 1} 开始运行")
 
         # 多工步串行执行
         for operation_index in range(1, len(self.operations) + 1):
             check_stopped()
-            operation = self.operations[operation_index - 1]
             op_state = sample_state["operations"][str(operation_index)]
             # 完成的就跳过
             if op_state["status"] == "completed":
@@ -610,62 +669,9 @@ class MultiOperationTask:
             # 运行：1-从未开始 2-准备中 3-准备失败 4-不存在DB文件
             try:
                 check_stopped()
-                if op_state.get("solve") in {"review", "running"}:
-                    raise RuntimeError(op_state.get("error") or "上次求解未确认结束，请检查 DB 和日志")
-                if op_state.get("solve") == "completed" and not os.path.isfile(db_path):
-                    raise RuntimeError("已完成求解的 DB 缺失，请检查工作区")
-                if not self.dry_run and op_state.get("solve") != "completed":
-                    recover_interrupted_db(db_path)
-                phase = op_state.get("phase", "pending")
-                if phase in {"pending", "preparing"} or (phase == "failed" and op_state.get("failed_phase") == "preparing") or not os.path.exists(db_path):
-                    self._set_operation(sample_index, operation_index, status="running",
-                                        phase="preparing", error="",
-                                        attempts=int(op_state.get("attempts", 0)) + 1)
-                    if operation_index == 1:
-                        self._prepare_first(sample_index, db_path)
-                    else:
-                        self._prepare_following(sample_index, operation_index, operation_dir, db_path)
-                    self._set_operation(sample_index, operation_index, phase="prepared")
-                if not os.path.exists(db_path):
-                    raise FileNotFoundError(
-                        f"工步 {operation_index} 准备完成后未生成结果 DB: {db_path}"
-                    )
-                # 非空跑情况下执行deform求解
+                self._prepare_operation_db(sample_index, operation_index, op_state, operation_dir, db_path)
                 if not self.dry_run:
-                    phase = op_state.get("phase", "prepared")
-                    solver_completed = op_state.get("solve") == "completed" or phase == "exporting" or (
-                        phase == "failed" and op_state.get("failed_phase") == "exporting"
-                    )
-                    if not solver_completed:
-                        self._set_operation(
-                            sample_index, operation_index,
-                            status="running", phase="solving", solve="running", error="",
-                        )
-                        solve_db_sync(db_path)
-                        self._set_operation(
-                            sample_index, operation_index,
-                            status="running", phase="exporting",
-                            solver_completed_at=_now(), solve="completed",
-                        )
-                    # 终态 KEY 文件 用于结果获取以及后续工步换模
-                    self._set_operation(sample_index, operation_index, phase="exporting",
-                                        solve="completed", extraction="running", error="")
-                    db_to_key(db_path, terminal, "")
-                    self._set_operation(sample_index, operation_index, phase="validating",
-                                        extraction="completed", validation="running")
-                    # 下一个工步
-                    next_operation = (
-                        self.operations[operation_index] if operation_index < len(self.operations) else None
-                    )
-                    # 部分KEY文件缺失晶粒组织设置 必须在初始KEY文件手动设置 在后续工步中直接从前序DB中继承晶粒组织状态
-                    # 后续阶段的模板KEY只提供模具几何、接触关系、运动停止条件等
-                    grain_required = bool(operation.get("enable_grain")) or bool(
-                        next_operation and next_operation.get("enable_grain")
-                    )
-                    if grain_required and not _has_grain_state(terminal):
-                        raise RuntimeError(
-                            f"工步 {operation_index} 终态 KEY 缺少工件 GRAIN 状态: {terminal}"
-                        )
+                    self._solve_and_export(sample_index, operation_index, op_state, db_path, terminal)
                 else:
                     self._set_operation(
                         sample_index, operation_index,

@@ -1780,7 +1780,7 @@ class AutomationPage(QWidget, AsyncMixin):
         if item and item.text() != "—":
             QMessageBox.information(self, "工况详情", item.text())
 
-    def refresh_progress(self, active_task: Any = None) -> None:
+    def _read_progress_state(self, active_task: Any) -> dict[str, Any]:
         from mobo.common.paths import task_dir
 
         try:
@@ -1792,17 +1792,18 @@ class AutomationPage(QWidget, AsyncMixin):
                     self.sample_path.text(), workspace=self.workspace_path.text(), **self._sample_range())
                 path = Path(task.process_info_file)
             if self.multi and active_task is not None:
-                state = active_task.state
-            else:
-                state = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+                return active_task.state
+            return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
         except Exception:
-            state = {}
+            return {}
+
+    def _progress_rows(self, state: dict[str, Any]) -> list[list[Any]]:
         rows = []
         if self.multi:
             for sid, sample in sorted(state.get("samples", {}).items(), key=lambda pair: int(pair[0])):
                 ops = sample["operations"]
-                number = str(sample.get("current_operation", 1))
-                op = ops[number]
+                number = int(sample.get("current_operation", 1))
+                op = ops[str(number)]
                 solve = op.get("solve", "pending")
                 if op.get("failed_phase") == "preparing" and op.get("status") == "failed":
                     solve = "prepare_failed"
@@ -1820,6 +1821,11 @@ class AutomationPage(QWidget, AsyncMixin):
                 rows.append([int(sid) + 1 if sid.isdigit() else sid, "单工步",
                              item.get("solve", "pending"), item.get("validation", "pending"),
                              item.get("extraction", "pending"), detail or "—"])
+        return rows
+
+    def refresh_progress(self, active_task: Any = None) -> None:
+        state = self._read_progress_state(active_task)
+        rows = self._progress_rows(state)
         counts = [sum(row[col] == value for row in rows) for col, value in (
             (2, "completed"), (2, "failed"), (2, "review"), (3, "failed"), (4, "failed"), (4, "completed"))]
         solved, failed, review, invalid, missed, extracted = counts

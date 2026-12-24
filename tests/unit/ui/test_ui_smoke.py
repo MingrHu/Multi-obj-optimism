@@ -2261,6 +2261,31 @@ def test_dense_panels_fit_after_shrinking_window(monkeypatch, mode):
         app.processEvents()
 
 
+def test_multi_operation_progress_counts_only_final_step(monkeypatch):
+    pytest.importorskip("PySide6")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QApplication
+
+    module = importlib.import_module("work_platform.mobo_ui.app")
+    app = QApplication.instance() or QApplication([])
+    page = module.AutomationPage(module.QThreadPool.globalInstance(), multi=True)
+    page.current_definition = lambda: SimpleNamespace(task_id="multi_progress")
+    task = SimpleNamespace(state={"samples": {
+        "0": {"current_operation": 1, "operations": {"1": {"solve": "completed"}, "2": {}}},
+        "1": {"current_operation": "2", "operations": {"1": {}, "2": {"solve": "completed"}}},
+    }})
+    try:
+        page.refresh_progress(task)
+        assert page.batch_table.item(0, 1).text() == "1/2"
+        assert page.batch_table.item(0, 2).text() == "本步完成"
+        assert page.batch_table.item(1, 2).text() == "完成"
+        assert "求解完成 1/2" in page.batch_summary.text()
+    finally:
+        page.close()
+        app.processEvents()
+
+
 def test_automation_page_separate_stage_counts(monkeypatch, tmp_path):
     pytest.importorskip("PySide6")
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
