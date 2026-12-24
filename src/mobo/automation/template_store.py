@@ -129,7 +129,7 @@ def _validate_key_file(path_value: str, label: str, *, transition: bool = False)
     if not text.strip():
         raise ValueError(f"{label}不能为空: {path}")
     if transition and (
-        "Data for Object # 1" not in text or "Inter-Object Data" not in text
+        not re.search(r"Data for Object #\s*1\b", text) or "Inter-Object Data" not in text
     ):
         raise ValueError(f"{label}缺少多工步换模所需的对象或接触数据段")
 

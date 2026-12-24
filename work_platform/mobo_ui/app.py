@@ -1085,6 +1085,7 @@ class AutomationPage(QWidget, AsyncMixin):
         self.task_editor = TaskDefinitionEditor(multi=multi)
         setup_layout.addWidget(self.task_editor)
         if multi:
+            self.task_editor.import_tc4.clicked.connect(self._sync_tc4_import)
             self.template_label.hide()
             self.template_path.hide()
         layout.addWidget(setup)
@@ -1206,6 +1207,10 @@ class AutomationPage(QWidget, AsyncMixin):
         self.batch_table.cellDoubleClicked.connect(self._batch_detail)
         self.batch_table.setMinimumHeight(175)
         self.batch_table.set_data(["样本", "工步", "求解", "结果校验", "后处理", "详情（双击）"], [])
+        if multi:
+            for column, width in enumerate((72, 76, 104, 102, 92)):
+                self.batch_table.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
+                self.batch_table.setColumnWidth(column, width)
         execution_layout.addWidget(self.batch_table)
         layout.addWidget(execution)
         layout.addStretch()
@@ -1420,6 +1425,27 @@ class AutomationPage(QWidget, AsyncMixin):
         set_status(self.status_label, "not_started")
         self.stage_label.setText("等待配置")
         self.progress.setValue(0)
+        self.refresh_progress()
+
+    def _sync_tc4_import(self) -> None:
+        from mobo.automation.task_collection import TC4_THREE_STAGE
+
+        if not self.task_editor.tc4_imported:
+            return
+        self.definition.blockSignals(True)
+        self.definition.setCurrentIndex(self.definition.findData(
+            {"source": "builtin", "task_id": TC4_THREE_STAGE.task_id}
+        ))
+        self.definition.blockSignals(False)
+        self.creating_template = False
+        self.solver_path.setText("")
+        self.workspace_path.setText(str(TC4_THREE_STAGE.run_dir))
+        self.sample_path.setText("")
+        self.delete_template_button.setEnabled(False)
+        self.save_template_button.setText("另存为用户模板")
+        grain = self.task_editor.operation_table.checked(0, 3)
+        note = "保留晶粒状态" if grain else "首步无晶粒数据，已关闭晶粒计算及对应目标"
+        self.stage_label.setText(f"已导入三步，自适应装配。{note}。请选择九列样本和新工作区。")
         self.refresh_progress()
 
     def new_template(self) -> None:
@@ -1778,21 +1804,25 @@ class AutomationPage(QWidget, AsyncMixin):
     def _batch_detail(self, row, _column):
         item = self.batch_table.item(row, 5)
         if item and item.text() != "—":
-            QMessageBox.information(self, "工况详情", item.text())
+            sid = self.batch_table.item(row, 0).text()
+            stage = self.batch_table.item(row, 1).text()
+            QMessageBox.information(self, "工况详情", f"样本 {sid} · 工步 {stage}\n{item.text()}")
 
     def _read_progress_state(self, active_task: Any) -> dict[str, Any]:
         from mobo.common.paths import task_dir
 
         try:
+            if self.multi and active_task is not None:
+                return active_task.state
             definition = self.current_definition()
             if self.multi:
-                path = Path(task_dir(definition.task_id)) / "multi_operation_state.json"
+                root = (Path(self.workspace_path.text()) if definition.operations[0].get("fixed_ring_dies")
+                        else Path(task_dir(definition.task_id)))
+                path = root / "multi_operation_state.json"
             else:
                 task = active_task or definition.build(
                     self.sample_path.text(), workspace=self.workspace_path.text(), **self._sample_range())
                 path = Path(task.process_info_file)
-            if self.multi and active_task is not None:
-                return active_task.state
             return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
         except Exception:
             return {}
@@ -1806,7 +1836,7 @@ class AutomationPage(QWidget, AsyncMixin):
                 op = ops[str(number)]
                 solve = op.get("solve", "pending")
                 if op.get("failed_phase") == "preparing" and op.get("status") == "failed":
-                    solve = "prepare_failed"
+                    solve = "placement_blocked" if op.get("placement_blocked") else "prepare_failed"
                 post = sample.get("extraction", "pending")
                 if op.get("extraction") in {"failed", "running"}:
                     post = op["extraction"]
@@ -1829,27 +1859,39 @@ class AutomationPage(QWidget, AsyncMixin):
         counts = [sum(row[col] == value for row in rows) for col, value in (
             (2, "completed"), (2, "failed"), (2, "review"), (3, "failed"), (4, "failed"), (4, "completed"))]
         solved, failed, review, invalid, missed, extracted = counts
+        blocked = [r for r in rows if r[2] == "placement_blocked"]
+        prepare_failed = sum(r[2] == "prepare_failed" for r in rows)
+        note = f"    准备失败 {prepare_failed}" if prepare_failed else ""
+        if blocked:
+            first = blocked[0]
+            note += f"    装配停止 {len(blocked)}（双击查看）\n样本 {first[0]} · {first[5]}"
         self.batch_summary.setText(
             f"求解完成 {solved}/{len(rows)}    求解失败 {failed}    待检查 {review}    "
-            f"校验异常 {invalid}    提取失败 {missed}    提取完成 {extracted}" if rows else "")
+            f"校验异常 {invalid}    提取失败 {missed}    提取完成 {extracted}{note}" if rows else "")
         if not self.busy and active_task is None and state.get("status") in {"completed", "completed_with_issues"}:
-            issues = state["status"] == "completed_with_issues" or bool(failed + review + invalid + missed)
+            issues = state["status"] == "completed_with_issues" or bool(failed + review + invalid + missed + prepare_failed + len(blocked))
             set_status(self.status_label, "completed_with_issues" if issues else "finished")
             self.stage_label.setText("批处理已结束，可筛选异常查看原因" if issues else "批处理已结束")
             self.progress.setRange(0, 100)
             self.progress.setValue(100)
         if rows and self.busy:
             self.progress.setRange(0, len(rows))
-            self.progress.setValue(solved + failed + review)
+            self.progress.setValue(solved + failed + review + prepare_failed + len(blocked))
         labels = {"pending": "待处理", "partial": "本步完成", "completed": "完成", "failed": "失败", "running": "进行中",
                   "stopped": "已停止", "review": "待检查", "skipped": "无需校验",
-                  "blocked": "已阻止", "prepare_failed": "准备失败"}
+                  "blocked": "已阻止", "prepare_failed": "准备失败", "placement_blocked": "装配停止"}
         visible = [[sid, step, labels.get(solve, solve), labels.get(valid, valid),
                     labels.get(post, post), detail] for sid, step, solve, valid, post, detail in rows
                    if not self.issues_only.isChecked() or detail != "—"]
         self.batch_table.set_data(["样本", "工步", "求解", "结果校验", "后处理", "详情（双击）"], visible)
         for index, row in enumerate(visible):
             self.batch_table.item(index, 5).setToolTip(row[5])
+            if row[2] == "装配停止":
+                bg, fg = status_colors("warning")
+                self.batch_table.item(index, 2).setBackground(QColor(bg))
+                self.batch_table.item(index, 2).setForeground(QColor(fg))
+                for column in (3, 4):
+                    self.batch_table.item(index, column).setText("未执行")
 
 
 class ModelPage(QWidget, AsyncMixin):

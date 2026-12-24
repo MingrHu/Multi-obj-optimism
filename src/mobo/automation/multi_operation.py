@@ -21,6 +21,8 @@ from mobo.common.logging import logger
 
 from .execution_control import BatchStopped, batch_scope, current_control, check_stopped
 from .keyfile import apply_parameters, write_parameterized_key
+from .ring_placement import (PlacementError, check_placement, check_transfer, fit_rolls,
+                             grain_sizes, verify_transfer, workpiece, aligned_offset, save_preview, contact_data, verify_contacts)
 from .sampling import generate_full_factorial, generate_lhs, save_samples
 from .solver import (
     _interprocess_lock,
@@ -33,6 +35,11 @@ from .solver import (
 )
 
 Operation = Dict[str, Any]
+
+
+def _roll_actions(shifts):
+    return "".join(f"OBJPOS {n} 1 " + " ".join(f"{v:.10f}" for v in shift) + " 0 0 0 0\n"
+                   for n, shift in enumerate(shifts, 2))
 
 
 def _now() -> str:
@@ -254,7 +261,14 @@ class MultiOperationTask:
         self.task_id = task_id
         self.sample_file = os.path.abspath(sample_file)
         self.operations = [dict(item) for item in operations]
+        self.adaptive = bool(self.operations[0].get("adaptive_rolls"))
+        self.grain = bool(self.operations[0].get("enable_grain"))
+        self.fixed_ring_dies = any(op.get("fixed_ring_dies") or op.get("adaptive_rolls") for op in self.operations)
+        if self.fixed_ring_dies:
+            self._validate_ring_setup()
         self.work_dir = os.path.abspath(work_dir)
+        if self.adaptive and not self.work_dir.isascii():
+            raise PlacementError("DEFORM 前处理无法可靠读取中文工作目录，请选择英文路径。原始 KEY 可放在中文目录。")
         self.max_parallel_samples = max(1, int(max_parallel_samples))
         self.keep_checkpoints = keep_checkpoints
         self.dry_run = dry_run
@@ -281,10 +295,38 @@ class MultiOperationTask:
         os.makedirs(self.work_dir, exist_ok=True)
         self.state = self._load_or_init_state()
 
+    def _validate_ring_setup(self):
+        if len(self.operations) != 3 or any(
+            not op.get("fixed_ring_dies") or bool(op.get("enable_grain")) != self.grain
+            or bool(op.get("adaptive_rolls")) != self.adaptive
+            or (i > 0 and not op.get("inherit_materials"))
+            for i, op in enumerate(self.operations)
+        ):
+            raise ValueError("TC4 需要三个工步，装配和晶粒选项须一致，后续工步须继承材料")
+        digest = hashlib.sha256(json.dumps(self.operations, sort_keys=True, default=str).encode())
+        for i, op in enumerate(self.operations):
+            data = Path(op["template_key"]).read_bytes()
+            digest.update(data)
+            limit = op.get("roll_limit_mm")
+            if limit is not None and not (0 < float(limit) < float("inf")):
+                raise ValueError("调辊上限必须是正数，单位 mm")
+            if i == 0:
+                if self.grain:
+                    grain_sizes(data)
+                elif re.search(rb"^GRAIN\s+1\s+", data, re.M):
+                    raise ValueError("首步含晶粒状态，请启用三步晶粒继承")
+                if not self.adaptive:
+                    check_placement(workpiece(data), data, 1)
+        self.template_digest = digest.hexdigest()
+
     def _load_or_init_state(self) -> Dict[str, Any]:
         if os.path.exists(self.state_file):
             with open(self.state_file, "r", encoding="utf-8") as f:
                 state = json.load(f)
+            if self.fixed_ring_dies and state.get("template_digest") != self.template_digest:
+                raise ValueError("TC4 模板或工步设置已更改，请选择新工作区")
+            if not self.fixed_ring_dies and state.get("template_digest"):
+                raise ValueError("该工作区已启用固定辊位检查，请恢复原设置或选择新工作区")
             expected_samples = {str(index) for index in self.sample_indices}
             actual_samples = set((state.get("samples") or {}).keys())
             if actual_samples != expected_samples:
@@ -304,6 +346,10 @@ class MultiOperationTask:
             self._refresh_summary(state)
             _atomic_json(self.state_file, state)
             return state
+        if self.fixed_ring_dies and any(
+            Path(self.work_dir, str(i)).exists() for i in self.sample_indices
+        ):
+            raise ValueError("工作区存在无对应状态的工步文件，请选择新工作区")
         samples = {}
         for sample_index in self.sample_indices:
             samples[str(sample_index)] = {
@@ -320,6 +366,8 @@ class MultiOperationTask:
             "sample_end": self.sample_end,
             "sample_file_sha256": self.sample_file_sha256,
         }
+        if self.fixed_ring_dies:
+            state["template_digest"] = self.template_digest
         self._refresh_summary(state)
         _atomic_json(self.state_file, state)
         return state
@@ -443,25 +491,61 @@ class MultiOperationTask:
                 if self.dry_run:
                     Path(db_path).touch()
                 else:
-                    key_to_db(key_path, db_path)
+                    self._initial_db(sample_index, key_path, db_path)
                 if not os.path.exists(db_path):
                     raise FileNotFoundError(
                         f"工步 1 KEY 转 DB 后未生成结果文件: {db_path}"
                     )
             except Exception as exc:
                 self._set_operation(
-                    sample_index, 1, status="failed", phase="failed",
+                    sample_index, 1, placement_blocked=isinstance(exc, PlacementError), status="failed", phase="failed",
                     failed_phase="preparing", error=str(exc),
                 )
                 sample_state["status"] = "failed"
                 self.state["status"] = "failed"
                 self._save()
+                if isinstance(exc, PlacementError):
+                    continue
                 raise
             self._set_operation(
                 sample_index, 1, status="pending", phase="prepared", error=""
             )
             logger.info(f"样本 {sample_index + 1} 工步 1 初始 DB 已生成: {db_path}")
         return db_files
+
+    def _placement(self, sample, stage, source, offset):
+        op = self.operations[stage - 1]
+        try:
+            data = Path(source).read_bytes()
+            dies = Path(self._parameterized_key_path(sample, stage)).read_bytes()
+            if not self.adaptive:
+                check_transfer(data, dies, offset, stage)
+                return None
+            shifts, _ = fit_rolls(data, dies, offset, stage, float(op["roll_limit_mm"]) if "roll_limit_mm" in op else None)
+            self._set_operation(sample, stage, roll_shifts_mm=shifts, offset_mm=offset)
+            contact = Path(self._operation_dir(sample, stage), "contact.KEY")
+            contact.write_text(contact_data(data, dies, offset, shifts), encoding="ascii")
+            return shifts
+        except ValueError as exc:
+            raise PlacementError(f"工步 {stage} 装配停止：{exc}") from exc
+
+    def _initial_db(self, sample, key, db):
+        if not self.adaptive:
+            key_to_db(key, db)
+            return
+        shifts = self._placement(sample, 1, key, [0, 0, 0])
+        with tempfile.TemporaryDirectory(dir=os.path.dirname(db)) as tmp:
+            candidate = Path(tmp, "start.DB")
+            key_to_db(key, str(candidate))
+            if not candidate.is_file() or not candidate.stat().st_size:
+                raise PlacementError("工步 1 未生成初始 DB，请检查模板和前处理日志")
+            action = Path(tmp, "place.KEY")
+            action.write_text(
+                f"DBREAD 0\n{candidate}\n" + _roll_actions(shifts)
+                + f"INICTC 1\nKFREAD 1\n{Path(key).with_name('contact.KEY')}\nGENDB 1 1 1\n{candidate}\n", encoding="utf-8")
+            run_key_actions(str(action))
+            self._verify_ring_db(sample, 1, str(candidate), key, [0, 0, 0], shifts)
+            os.replace(candidate, db)
 
     def _prepare_first(self, sample_index: int, db_path: str) -> None:
         """使用工步1参数化 KEY 直接生成初始 DB"""
@@ -481,10 +565,11 @@ class MultiOperationTask:
         if self.dry_run:
             Path(db_path).touch()
         else:
-            key_to_db(parameterized, db_path)
+            self._initial_db(sample_index, parameterized, db_path)
 
     def _prepare_transition(self, sample_index: int, operation_index: int,
-                            operation_dir: str, db_path: str, previous_terminal: str) -> None:
+                            operation_dir: str, db_path: str, previous_terminal: str,
+                            previous_db: str) -> None:
         """多工步替换模控制逻辑 保留前序 DB 的材料和晶粒状态"""
         operation = self.operations[operation_index - 1]
         params = _parameters(operation)
@@ -509,10 +594,16 @@ class MultiOperationTask:
             enable_grain=bool(operation.get("enable_grain", False)),
         )
         offset = operation.get("position_offset")
+        if offset is None and self.adaptive:
+            offset = aligned_offset(Path(previous_terminal).read_bytes(), Path(parameterized).read_bytes())
         if offset is None:
             source = _center(previous_terminal)
             target = _center(operation["template_key"])
             offset = [target[i] - source[i] for i in range(3)]
+        shifts = None
+        if self.fixed_ring_dies and not self.dry_run:
+            shifts = self._placement(sample_index, operation_index, previous_terminal, offset)
+        shutil.copy2(previous_db, db_path)
         name = str(operation.get("name") or f"Operation {operation_index}")
         lines = [
             # 先恢复前序完整状态，再叠加下一工步控制并对齐工件。
@@ -529,9 +620,12 @@ class MultiOperationTask:
         for object_id in object_ids:
             lines.extend([f"OBJTYP {object_id} 0\n", "KFREAD 1\n",
                           parts[f"object{object_id}"] + "\n"])
+        if shifts:
+            lines.append(_roll_actions(shifts))
         # 最后加载接触关系，并在同一 DB 中创建新工步。
         lines.extend([
             "KFREAD 1\n", parts["inter_object"] + "\n", "INICTC 1\n",
+            f"KFREAD 1\n{Path(operation_dir, 'contact.KEY')}\n" if shifts else "",
             "OPRNAM\n", name + "\n", "SIMNAM\n", name + "\n",
             f"CURSIM {operation_index} {operation_index} 0\n",
             f"GENDB 1 1 {operation_index}\n", db_path + "\n",
@@ -541,6 +635,28 @@ class MultiOperationTask:
             f.writelines(lines)
         if not self.dry_run:
             run_key_actions(action_path)
+            if self.fixed_ring_dies:
+                self._verify_ring_db(sample_index, operation_index, db_path, previous_terminal, offset, shifts)
+
+    def _verify_ring_db(self, sample, stage, db, previous, offset, shifts):
+        if not os.path.isfile(db) or not os.path.getsize(db):
+            raise PlacementError(f"工步 {stage} 装配 DB 缺失，无法进行回读校验")
+        with tempfile.TemporaryDirectory(dir=os.path.dirname(db)) as tmp:
+            exported = os.path.join(tmp, "placed.KEY")
+            try:
+                db_to_key(db, exported, "")
+                gaps = verify_transfer(
+                    previous, exported, self._parameterized_key_path(sample, stage), offset, stage,
+                    shifts, self.grain,
+                )
+                directory = Path(self._operation_dir(sample, stage))
+                actual = Path(exported).read_bytes()
+                if shifts:
+                    verify_contacts(actual, (directory / "contact.KEY").read_bytes())
+                save_preview(actual, directory / "placement.svg")
+            except (ValueError, FileNotFoundError) as exc:
+                raise PlacementError(f"工步 {stage} 装配回读未通过：{exc}") from exc
+        self._set_operation(sample, stage, placement_mm=gaps, offset_mm=offset)
 
     def _prepare_following(self, sample_index: int, operation_index: int,
                            operation_dir: str, db_path: str) -> None:
@@ -566,10 +682,9 @@ class MultiOperationTask:
             raise FileNotFoundError(
                 f"工步 {operation_index} 缺少前一工步 DB"
             )
-        shutil.copy2(previous_db, db_path)
         # 执行换模逻辑 生成新的工步 DB
         self._prepare_transition(sample_index, operation_index, operation_dir,
-                                 db_path, previous_terminal)
+                                 db_path, previous_terminal, previous_db)
 
     def _prepare_operation_db(
         self, sample_index: int, operation_index: int, op_state: Dict[str, Any],
@@ -588,7 +703,7 @@ class MultiOperationTask:
             or not os.path.exists(db_path)
         ):
             self._set_operation(sample_index, operation_index, status="running",
-                                phase="preparing", error="",
+                                phase="preparing", error="", placement_blocked=False, failed_phase="",
                                 attempts=int(op_state.get("attempts", 0)) + 1)
             if operation_index == 1:
                 self._prepare_first(sample_index, db_path)
@@ -635,7 +750,9 @@ class MultiOperationTask:
         grain_required = bool(operation.get("enable_grain")) or bool(
             next_operation and next_operation.get("enable_grain")
         )
-        if grain_required and not _has_grain_state(terminal):
+        if self.fixed_ring_dies and self.grain:
+            grain_sizes(Path(terminal).read_bytes())
+        elif grain_required and not _has_grain_state(terminal):
             raise RuntimeError(
                 f"工步 {operation_index} 终态 KEY 缺少工件 GRAIN 状态: {terminal}"
             )
@@ -696,7 +813,7 @@ class MultiOperationTask:
                 raise
             except Exception as exc:
                 current_phase = sample_state["operations"][str(operation_index)].get("phase")
-                fields = {}
+                fields = {"placement_blocked": isinstance(exc, PlacementError)}
                 if op_state.get("solve") in {"review", "running"}:
                     fields["solve"] = "failed" if isinstance(exc, SolveFailure) else "review"
                 elif current_phase == "validating":
@@ -748,8 +865,14 @@ class MultiOperationTask:
 
     def _run_locked(self) -> Dict[str, Any]:
         """在取得分片级跨进程锁后执行任务。"""
+        if self.fixed_ring_dies and self.dry_run:
+            raise ValueError("装配检查依赖真实终态，请使用生成 KEY 预览参数或取消试运行")
         # 1 准备DB
-        self.prepare_initial_db_files()
+        if self.adaptive:
+            self.prepare_parameterized_keys()
+        else:
+            self.prepare_initial_db_files()
+        self.state["errors"] = []
         self.state["status"] = "running"
         self._save()
         logger.info(

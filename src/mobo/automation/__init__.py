@@ -34,6 +34,7 @@ from .multi_operation_service import (
 from .task_collection import (
     TASK_COLLECTION,
     TC4_RING_MULTI_TASK_1,
+    TC4_THREE_STAGE,
     RING_7075_SINGLE_TASK_1,
     GH4169_RING_SINGLE_TASK_1,
     TC18_LANDING_GEAR_SINGLE_TASK_1,
@@ -75,6 +76,7 @@ __all__ = [
     "TargetDefinition",
     "TASK_COLLECTION",
     "TC4_RING_MULTI_TASK_1",
+    "TC4_THREE_STAGE",
     "RING_7075_SINGLE_TASK_1",
     "GH4169_RING_SINGLE_TASK_1",
     "TC18_LANDING_GEAR_SINGLE_TASK_1",

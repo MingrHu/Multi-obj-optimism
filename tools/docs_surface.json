@@ -117,6 +117,7 @@
     "automation/multi_operation.py",
     "automation/multi_operation_service.py",
     "automation/pipeline.py",
+    "automation/ring_placement.py",
     "automation/sampling.py",
     "automation/service.py",
     "automation/solver.py",

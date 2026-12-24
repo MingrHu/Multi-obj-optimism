@@ -1242,6 +1242,35 @@ def test_single_operation_editor_builds_definition_from_ui(monkeypatch, tmp_path
     app.processEvents()
 
 
+def test_tc4_import_sorts_keys_and_configures_three_stages(monkeypatch, tmp_path):
+    pytest.importorskip("PySide6")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication, QFileDialog
+
+    module = importlib.import_module("work_platform.mobo_ui.app")
+    app = QApplication.instance() or QApplication([])
+    page = module.AutomationPage(module.QThreadPool.globalInstance(), multi=True)
+    paths = [str(tmp_path / f"{i}.KEY") for i in (3, 1, 2)]
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", lambda *args: (paths, ""))
+    page.sample_path.setText("old.txt")
+    page.task_editor.import_tc4.click()
+    definition = page.current_definition()
+    assert [o["template_key"] for o in definition.operations] == sorted(paths)
+    assert all(o["adaptive_rolls"] and len(o["parameters"]) == 3 for o in definition.operations)
+    page.task_editor.roll_limit.setText("15.5")
+    assert page.current_definition().operations[1]["roll_limit_mm"] == 15.5
+    for path in paths:
+        Path(path).write_text("TRANS 1 1 0 0 0")
+    page.task_editor.import_tc4.click()
+    definition = page.current_definition()
+    assert not any(op.get("enable_grain") for op in definition.operations)
+    assert all(t.target_name != "grain_morph" for t in definition.targets)
+    assert "无晶粒" in page.stage_label.text()
+    assert not page.sample_path.text()
+    page.close()
+    app.processEvents()
+
+
 def test_multi_operation_editor_applies_operation_and_parameter_rows(monkeypatch, tmp_path):
     pytest.importorskip("PySide6")
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
@@ -2281,6 +2310,16 @@ def test_multi_operation_progress_counts_only_final_step(monkeypatch):
         assert page.batch_table.item(0, 2).text() == "本步完成"
         assert page.batch_table.item(1, 2).text() == "完成"
         assert "求解完成 1/2" in page.batch_summary.text()
+        task.state["samples"]["0"]["operations"]["1"] = {
+            "failed_phase": "preparing", "status": "failed", "placement_blocked": True,
+            "error": "工步 1 装配停止：芯辊与内孔相交",
+        }
+        page.issues_only.setChecked(True)
+        page.refresh_progress(task)
+        assert page.batch_table.rowCount() == 1
+        assert page.batch_table.item(0, 2).text() == "装配停止"
+        assert "芯辊与内孔相交" in page.batch_summary.text()
+        assert "求解失败 0" in page.batch_summary.text()
     finally:
         page.close()
         app.processEvents()

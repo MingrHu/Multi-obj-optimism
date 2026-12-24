@@ -123,6 +123,23 @@ class TaskDefinitionEditor(QWidget):
 
         self.tabs = configure_scrollable_tabs(QTabWidget())
         if multi:
+            tools = QHBoxLayout()
+            self.import_tc4 = QPushButton("导入 TC4 三个 KEY")
+            self.import_tc4.clicked.connect(self.browse_tc4)
+            self.roll_mode = QComboBox()
+            self.roll_mode.addItems(["普通换模", "TC4 固定辊位", "TC4 自适应装配"])
+            self.roll_mode.setToolTip("自适应模式仅平移四辊，无法安全装配时停止对应工况。")
+            self.roll_limit = QLineEdit()
+            self.roll_limit.setMaximumWidth(145)
+            self.roll_limit.setPlaceholderText("调辊上限 mm")
+            self.roll_limit.setToolTip("每个轧辊相对模板的最大位移，留空仅校验几何，不代表设备行程。")
+            self.roll_mode.currentIndexChanged.connect(lambda index: self.roll_limit.setVisible(index == 2))
+            self.roll_limit.hide()
+            tools.addWidget(self.import_tc4)
+            tools.addWidget(self.roll_mode)
+            tools.addWidget(self.roll_limit)
+            tools.addStretch()
+            layout.addLayout(tools)
             self.operation_table = DefinitionTable(
                 ["工步名称", "KEY 模板", "继承材料", "启用晶粒", "偏移 X", "偏移 Y", "偏移 Z"]
             )
@@ -222,6 +239,31 @@ class TaskDefinitionEditor(QWidget):
             checks={2: index > 1, 3: False},
         )
 
+    def browse_tc4(self) -> None:
+        from PySide6.QtWidgets import QMessageBox
+        from mobo.automation.task_collection import TC4_THREE_STAGE
+
+        self.tc4_imported = False
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "同时选择 1.KEY、2.KEY、3.KEY", "", "DEFORM KEY (*.KEY *.key)"
+        )
+        if not paths:
+            return
+        files = sorted(Path(p) for p in paths)
+        if [p.name.lower() for p in files] != ["1.key", "2.key", "3.key"] or len({p.parent for p in files}) != 1:
+            QMessageBox.warning(self, "TC4 模板", "请在同一目录同时选择 1.KEY、2.KEY 和 3.KEY。")
+            return
+        self.load_definition(TC4_THREE_STAGE)
+        for row, path in enumerate(files):
+            self.operation_table.setItem(row, 1, _item(path))
+        if files[0].is_file() and not re.search(rb"^GRAIN\s+1\s+", files[0].read_bytes(), re.M):
+            for row in range(3):
+                self.operation_table.item(row, 3).setCheckState(Qt.CheckState.Unchecked)
+            for row in reversed(range(self.target_table.rowCount())):
+                if self.target_table.text(row, 1) == "grain_morph":
+                    self.target_table.removeRow(row)
+        self.tc4_imported = True
+
     def browse_operation_template(self) -> None:
         if self.operation_table is None:
             return
@@ -255,6 +297,9 @@ class TaskDefinitionEditor(QWidget):
     def clear_for_new(self) -> None:
         """Reset all fields to a minimal blank definition for user creation."""
         self.task_id.clear()
+        if self.multi:
+            self.roll_mode.setCurrentIndex(0)
+            self.roll_limit.clear()
         self.task_name.clear()
         self.parameter_table.setRowCount(0)
         self.target_table.setRowCount(0)
@@ -272,6 +317,9 @@ class TaskDefinitionEditor(QWidget):
         self.target_table.setRowCount(0)
         if self.multi:
             assert self.operation_table is not None
+            first = definition.operations[0]
+            self.roll_mode.setCurrentIndex(2 if first.get("adaptive_rolls") else int(bool(first.get("fixed_ring_dies"))))
+            self.roll_limit.setText(str(first.get("roll_limit_mm", "")))
             self.operation_table.setRowCount(0)
             for operation in definition.operations:
                 offset = operation.get("position_offset") or ("", "", "")
@@ -362,6 +410,11 @@ class TaskDefinitionEditor(QWidget):
         targets = self._read_targets(preset, operation_count)
         if self.multi:
             operations = self._read_operations(parameters_by_operation)
+            if self.roll_mode.currentIndex():
+                if len(operations) != 3 or len({bool(o.get("enable_grain")) for o in operations}) != 1:
+                    raise ValueError("TC4 装配需要三个工步，三步晶粒选项须一致。")
+                if not operations[0].get("enable_grain") and any(t.target_name == "grain_morph" for t in targets):
+                    raise ValueError("未启用晶粒计算，请移除晶粒目标或导入含晶粒模型的模板。")
             return MultiOperationTaskDefinition(
                 task_id=task_id,
                 name=name,
@@ -503,6 +556,17 @@ class TaskDefinitionEditor(QWidget):
             operation["inherit_materials"] = True
         if self.operation_table.checked(row, 3):
             operation["enable_grain"] = True
+        if self.roll_mode.currentIndex():
+            operation["fixed_ring_dies"] = True
+            if row and not operation.get("inherit_materials"):
+                raise ValueError("TC4 后续工步必须继承前序材料。")
+            if self.roll_mode.currentIndex() == 2:
+                operation["adaptive_rolls"] = True
+                if self.roll_limit.text().strip():
+                    limit = self._number(self.roll_limit.text(), "调辊上限")
+                    if not 0 < limit < float("inf"):
+                        raise ValueError("调辊上限必须大于 0 mm")
+                    operation["roll_limit_mm"] = limit
         offsets = [self.operation_table.text(row, column) for column in (4, 5, 6)]
         if any(offsets):
             if not all(offsets):

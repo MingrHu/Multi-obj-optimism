@@ -95,6 +95,7 @@ DOE 聚合服务。路由层位于 `api.handler`，实际处理层位于 `api.se
 | `automation` | `pipeline.py` | `TaskStatus`（枚举）/ `ForgingTask` 三阶段状态机 / `generate_sample_file` |
 | `automation` | `service.py` | 任务级服务函数：state.json 落盘 + 仅凭 task_id 从磁盘重建续跑 |
 | `automation` | `multi_operation.py` / `task_collection.py` | 多工步换模、恢复、参数化 KEY 预生成与可导入任务集合 |
+| `automation` | `ring_placement.py` | TC4 自适应辊位、接触重建、网格间隙和装配 DB 回读校验 |
 | `utils` | `sample_recovery.py` | 按单工步任务参数定义，从参数化输入 KEY 反向恢复无表头 TSV 样本文件 |
 
 ## 数据流
@@ -195,7 +196,11 @@ Flask/Gunicorn worker 在接受请求前通过 `api.readiness` 一次性加载�
 
 新增参数类型时实现独立函数并在 `replacement/__init__.py` 注册，无需修改 KEY 生成流程。
 
-TC4 碾环多工步任务由 `task_collection.TC4_RING_MULTI_TASK_1` 完整定义。
+TC4 三工步联合采样使用 `task_collection.TC4_THREE_STAGE`，按工步分别设置坯温、辊温和进给速度。
+TC4 装配模式使用工作区内的恢复状态，校验模板与样本摘要。换模前后检查方法见
+[TC4 换模](deform/DEFORM_KEY_KEYWORDS.md#tc4-三工步装配)。
+
+原六列任务由 `task_collection.TC4_RING_MULTI_TASK_1` 定义。
 工步1不含参数绑定，预生成时字节复制；工步2、3将一个模具温度样本值
 展开到所有模具对象。`prepare_keys()` 只验证参数到 KEY 的映射，不调用 DEFORM。
 

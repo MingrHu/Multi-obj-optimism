@@ -102,15 +102,17 @@ class MultiOperationTaskDefinition:
         sample_end: int | None = None,
     ) -> MultiOperationTask:
         self.validate()
+        root = Path(work_dir) if work_dir is not None else self.run_dir
+        state_dir = root if self.operations[0].get("fixed_ring_dies") else task_dir(self.task_id)
         return MultiOperationTask(
             self.task_id,
             str(sample_file),
             self.operation_configs(),
-            str(Path(work_dir) if work_dir is not None else self.run_dir),
+            str(root),
             max_parallel_samples=max_parallel_samples,
             keep_checkpoints=keep_checkpoints,
             dry_run=dry_run,
-            state_file=str(task_dir(self.task_id) / (
+            state_file=str(state_dir / (
                 "multi_operation_state.json"
                 if sample_start == 0 and sample_end is None
                 else (
@@ -460,6 +462,26 @@ TC4_RING_MULTI_TASK_1 = MultiOperationTaskDefinition(
 )
 
 
+TC4_THREE_STAGE = MultiOperationTaskDefinition(
+    task_id="tc4-ring-three-stage",
+    name="TC4 三工步碾环（自适应装配）",
+    workspace=AUTO_MULTI_DIR / "tc4_three_stage",
+    operations=tuple(
+        {
+            "name": f"TC4 Stage {stage}",
+            "template_key": str(_TC4_TEMPLATE_DIR / f"{stage}.KEY"),
+            "parameters": _tc4_variable_parameters(),
+            "inherit_materials": stage > 1,
+            "enable_grain": True,
+            "fixed_ring_dies": True,
+            "adaptive_rolls": True,
+        }
+        for stage in (1, 2, 3)
+    ),
+    targets=TC4_RING_MULTI_TASK_1.targets,
+)
+
+
 _7075_TEMPLATE_DIR = KEY_FILE_DIR / "7075_ring_single_task_1"
 
 # 模板中的 GRNDAT 取自 RINGROLL.KEY，仅用于打通晶粒状态读写与求解验证；
@@ -552,6 +574,7 @@ TC18_LANDING_GEAR_SINGLE_TASK_1 = SingleOperationTaskDefinition(
 
 
 TASK_COLLECTION: Dict[str, MultiOperationTaskDefinition | SingleOperationTaskDefinition] = {
+    TC4_THREE_STAGE.task_id: TC4_THREE_STAGE,
     TC4_RING_MULTI_TASK_1.task_id: TC4_RING_MULTI_TASK_1,
     RING_7075_SINGLE_TASK_1.task_id: RING_7075_SINGLE_TASK_1,
     GH4169_RING_SINGLE_TASK_1.task_id: GH4169_RING_SINGLE_TASK_1,
@@ -588,6 +611,7 @@ __all__ = [
     "TargetDefinition",
     "TASK_COLLECTION",
     "TC4_RING_MULTI_TASK_1",
+    "TC4_THREE_STAGE",
     "RING_7075_SINGLE_TASK_1",
     "GH4169_RING_SINGLE_TASK_1",
     "TC18_LANDING_GEAR_SINGLE_TASK_1",
