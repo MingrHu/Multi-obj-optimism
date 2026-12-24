@@ -175,6 +175,15 @@ def main() -> None:
         "fields": ["grain"],
     })
 
+    # 服务端耗时以毫秒计，不含网络传输。单样本推理的均摊耗时等于总耗时。
+    timing = inference["data"]["timing"]
+    if (
+        timing["sample_count"] != 1
+        or timing["total_ms"] < 0
+        or timing["per_sample_ms"] != timing["total_ms"]
+    ):
+        raise RuntimeError(f"推理耗时统计异常 {timing}")
+
     # 10 通过统一 GET 接口获取最近一次推理的 load
     call("GET", "/api/v1/hust/doe/data/get", params=[
         ("id", doe_id),

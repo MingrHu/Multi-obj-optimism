@@ -834,12 +834,15 @@ def test_inference_loads_best_scored_model(monkeypatch, tmp_path):
     })
     assert result["predictions"]["target"][0] == pytest.approx(25.0)
     assert result["resource_id"].startswith("tos-")
-    assert result["timing"]["sample_count"] == 1
-    assert result["timing"]["total_ms"] >= result["timing"]["prediction_ms"] >= 0
-    assert result["timing"]["per_sample_ms"] == pytest.approx(
-        result["timing"]["total_ms"]
-    )
-    assert store.load("infer_1")["inference"]["model_id"] == "best"
+    timing = result["timing"]
+    assert timing["sample_count"] == 1
+    assert timing["model_loading_ms"] >= 0
+    assert timing["prediction_ms"] >= 0
+    assert timing["total_ms"] >= timing["model_loading_ms"] + timing["prediction_ms"]
+    assert timing["per_sample_ms"] == timing["total_ms"]
+    saved = store.load("infer_1")["inference"]
+    assert saved["timing"] == timing
+    assert saved["model_id"] == "best"
 
 
 def test_inference_supports_named_inputs_and_selected_outputs(monkeypatch, tmp_path):
@@ -850,7 +853,7 @@ def test_inference_supports_named_inputs_and_selected_outputs(monkeypatch, tmp_p
 
     from mobo.api import service
 
-    _client(monkeypatch, tmp_path)
+    client = _client(monkeypatch, tmp_path)
     store.create({"id": "infer_fields"})
     model_dir = store.task_dir("infer_fields") / "models" / "best"
     model_dir.mkdir(parents=True)
@@ -866,17 +869,36 @@ def test_inference_supports_named_inputs_and_selected_outputs(monkeypatch, tmp_p
         joblib.dump(model, model_dir / f"{target}_model.pkl")
         scalers[f"scaler_y_{index}"] = scaler_y
     joblib.dump(scalers, model_dir / "grain_scalers.pkl")
-    store.update_section("infer_fields", "training", status="finished", request={
+    store.update_section("infer_fields", "training", status="finished", current_run_id="train_fields", request={
         "all_var_list": ["temperature", "grain", "load"], "input_var_count": 1,
     }, models=[{
         "model_id": "best", "model_dir": str(model_dir),
         "target_names": ["grain", "load"], "score": 1.0,
     }])
 
-    response = service.start_inference({
+    # 每个输出分别计时加载和预测，fields 只裁剪返回值。
+    ticks = iter([0, 1, 3, 4, 5, 6, 9, 10, 11, 12])
+    monkeypatch.setattr(service, "perf_counter", lambda: next(ticks))
+    http_response = client.post("/api/v1/hust/doe/inference/startInference", json={
         "id": "infer_fields", "inputs": {"temperature": [0.5, 1.5]},
         "fields": ["load"],
     })
+    assert http_response.status_code == 200
+    assert http_response.json["code"] == 0
+    assert http_response.json["message"] == "推理完成"
+    response = http_response.json["data"]
+    assert set(response) == {
+        "id", "model_id", "training_run_id", "resource_id", "resource_type", "columns",
+        "predictions", "timing",
+    }
+    assert response["training_run_id"] == "train_fields"
+    assert response["timing"] == {
+        "sample_count": 2, "total_ms": 12000.0, "model_loading_ms": 5000.0,
+        "prediction_ms": 2000.0, "per_sample_ms": 6000.0,
+    }
+    saved = store.load("infer_fields")["inference"]
+    assert saved["timing"] == response["timing"]
+    assert saved["training_run_id"] == response["training_run_id"]
     assert response["predictions"] == {"load": pytest.approx([10.0, 30.0])}
     fetched = service.get_data({
         "id": "infer_fields", "resource_id": response["resource_id"], "fields": ["load"],
