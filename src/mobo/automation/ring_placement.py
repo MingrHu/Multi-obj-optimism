@@ -8,7 +8,16 @@ import numpy as np
 
 # 原始模板有约 0.0002 mm 的接触舍入误差。
 CONTACT_TOLERANCE = 0.001
+CONTACT_SEARCH_MM = 0.6
 ROLL_NAMES = ("驱动辊", "芯辊", "上轴向辊", "下轴向辊")
+
+
+class PlacementError(ValueError):
+    """当前工况不能安全进入求解。"""
+
+
+class ContactSearchError(PlacementError):
+    """原生搜索生成多余约束，可以缩小范围后从原检查点重建。"""
 
 
 def _record(data, pattern):
@@ -147,7 +156,7 @@ def verify_transfer(previous, exported, template, offset, stage, shifts=None, gr
     expected = workpiece(source) + offset
     if not np.allclose(workpiece(actual), expected, rtol=0, atol=CONTACT_TOLERANCE):
         raise ValueError(f"工步 {stage} 换模后工件坐标与前序工件不一致")
-    if shifts:
+    if shifts or stage > 1:
         pattern = rb"MTLGRP\s+1\s+0\s+(\d+)"
         if _record(actual, pattern)[1] != _record(source, pattern)[1]:
             raise PlacementError("换模后工件材料编号发生变化")
@@ -164,6 +173,19 @@ def verify_transfer(previous, exported, template, offset, stage, shifts=None, gr
     return check_transfer(actual, actual, np.zeros(3), stage)
 
 
+def verify_history(source, actual):
+    """确认换模没有覆盖上一工步的终态帧或清零累计时间。"""
+    previous = int(_record(source, rb"NSTART\s+(-?\d+)")[1])
+    start = int(_record(actual, rb"NSTART\s+(-?\d+)")[1])
+    if previous <= 0 or start >= -previous:
+        raise PlacementError(f"前序末步 {previous}，换模起始步 {start}，步号未连续推进")
+    pattern = rb"TNOW\s+(\S+)[^\r\n]*"
+    elapsed = float(_record(source, pattern)[1])
+    restored = float(_record(actual, pattern)[1])
+    if not np.isfinite(elapsed) or not np.isclose(elapsed, restored, rtol=1e-8, atol=1e-12):
+        raise PlacementError(f"换模累计时间不一致，前序 {elapsed:g} s，回读 {restored:g} s")
+
+
 def verify_contacts(data, expected):
     def records(key):
         header = _record(key, rb"BCCDEF\s+1\s+(\d+)\s+0")
@@ -174,33 +196,100 @@ def verify_contacts(data, expected):
         raise PlacementError("回读接触节点与装配方案不符，请检查接触设置和工件网格")
 
 
-def contact_data(source, dies, offset, shifts):
-    """按模板各辊的接触带宽，在新工件外表面重新选择 BCCDEF 节点。"""
-    template = workpiece(dies)
+def transfer_search_ranges(source, dies, offset, shifts):
     points = workpiece(source) + offset
-    ids = np.unique(_surface_faces(source, points, return_ids=True))
-    header = _record(dies, rb"BCCDEF\s+1\s+(\d+)\s+0")
-    refs = _values(dies, header.end(), int(header[1]), 4)
-    if not np.all(refs[:, 1:3] == 0) or not np.isin(refs[:, 3], [-2, -3, -4, -5]).all():
-        raise PlacementError("模板包含非轧辊接触约束，不能自动覆盖 BCCDEF")
-    contacts = {}
-    for j, shift in enumerate(shifts, 2):
-        profile = roll_profile(dies, j)
-        group = refs[refs[:, 3] == -j, 0].astype(int) - 1
-        name = ROLL_NAMES[j - 2]
-        if not len(group) or group.min() < 0 or group.max() >= len(template):
-            raise PlacementError(f"{name}缺少有效模板接触节点")
-        ref = clearance(template[group], profile)
+    nodes = points[np.unique(_surface_faces(source, points, return_ids=True))]
+    nearest = 0.0
+    if shifts is None:
+        shifts = np.zeros((4, 3))
+    for number, shift in enumerate(shifts, 2):
+        profile = roll_profile(dies, number)
         profile[1][:] += shift
-        gaps = clearance(points[ids], profile)
-        if gaps.min() > max(0.6, ref.max() + 0.01):
-            raise PlacementError(f"{name}最近表面节点间隙 {gaps.min():.4f} mm 过大，请检查工件网格与辊型")
-        for node in ids[gaps <= gaps.min() + np.ptp(ref) + CONTACT_TOLERANCE]:
-            if node in contacts:
-                raise PlacementError(f"工件节点 {node + 1} 同时接触多个轧辊，请核对壁厚和辊距")
-            contacts[node] = j
-    rows = "".join(f"{i+1:8d}{0:8d}{0:8d}{-j:8d}\n" for i, j in sorted(contacts.items()))
-    return f"BCCDEF  {1:6d}{len(contacts):8d}{0:8d}\n" + rows
+        gap = float(clearance(nodes, profile).min())
+        if gap > CONTACT_SEARCH_MM:
+            raise PlacementError(f"{ROLL_NAMES[number - 2]}最近节点间隙 {gap:.4f} mm 超过接触搜索上限")
+        nearest = max(nearest, gap)
+    search = min(max(0.1, nearest + 0.02), CONTACT_SEARCH_MM)
+    # 收窄时仍须覆盖四个轧辊各自的最近表面节点。
+    floor = min(search, nearest + CONTACT_TOLERANCE)
+    return tuple(dict.fromkeys((search, max(search / 2, floor), floor)))
+
+
+def isolated_self_contact_fix(data, source, template):
+    """仅移除原生搜索新增、且与所有非关联表面均分离的自身黏着记录。"""
+    header = _record(data, rb"BCCDEF\s+1\s+([1-9]\d*)\s+0")
+    rows = _values(data, header.end(), int(header[1]), 4)
+    extra = np.all(rows[:, 1:] == [-201, 0, 0], axis=1)
+    if not extra.any():
+        return None
+    for key in (data, template):
+        if re.findall(rb"^CNTACT\s+1\s+1\s+(\S+)", key, re.M) != [b"0"]:
+            raise PlacementError("工件未明确关闭自接触，不能自动移除 -201")
+    for key in (source, template):
+        original = _record(key, rb"BCCDEF\s+1\s+(\d+)\s+0")
+        count = int(original[1])
+        if count and np.any(_values(key, original.end(), count, 4)[:, 1:] == -201):
+            raise PlacementError("原工件或模板已有 -201 约束，停止换模")
+    points = workpiece(data)
+    ids = rows[:, 0].astype(int) - 1
+    if not np.array_equal(rows[:, 0], ids + 1) or len(np.unique(ids)) != len(ids):
+        raise PlacementError("原生接触节点编号无效或重复")
+    faces = _surface_faces(data, points, return_ids=True)
+    low, high = points[faces].min(1), points[faces].max(1)
+    for node in ids[extra]:
+        adjacent = (faces == node).any(axis=1)
+        if not adjacent.any() or adjacent.all():
+            raise PlacementError(f"节点 {node + 1} 无法复核工件表面")
+        # 包围盒距离是实际距离的下界，贴近或可能折叠时不自动修改。
+        delta = np.maximum(0, np.maximum(low - points[node], points[node] - high))
+        if np.linalg.norm(delta[~adjacent], axis=1).min() <= CONTACT_SEARCH_MM + CONTACT_TOLERANCE:
+            raise PlacementError(f"节点 {node + 1} 可能存在工件自接触，保留 -201 并停止换模")
+    retained = rows[~extra]
+    if not len(retained) or not np.array_equal(retained, retained.astype(int)):
+        raise PlacementError("无法保留有效四辊接触记录")
+    body = "".join("".join(f"{int(v):8d}" for v in row) + "\n" for row in retained)
+    result = f"BCCDEF  {1:6d}{len(retained):8d}{0:8d}\n{body}".encode("ascii")
+    verify_native_contacts(result + data[:header.start()] + data[header.end():])
+    return result
+
+
+def verify_native_contacts(data):
+    """GENCTC 的搜索带只用于选节点，几何穿透仍按 CONTACT_TOLERANCE 检查。"""
+    header = _record(data, rb"BCCDEF\s+1\s+([1-9]\d*)\s+0")
+    rows = _values(data, header.end(), int(header[1]), 4)
+    points = workpiece(data)
+    ids = rows[:, 0].astype(int) - 1
+    sticking = rows[np.any(rows[:, 1:] == -201, axis=1)]
+    if len(sticking):
+        raise ContactSearchError(
+            f"GENCTC 生成 {len(sticking)} 个工件自身黏着约束（-201，首个节点 {int(sticking[0, 0])}），"
+            "请检查工件表面是否折叠或存在异常网格"
+        )
+    if (np.any(rows[:, 0] != ids + 1) or ids.min() < 0 or ids.max() >= len(points)
+            or len(np.unique(ids)) != len(ids) or np.any(rows[:, 1:3])
+            or not np.isin(rows[:, 3], [-2, -3, -4, -5]).all()):
+        raise PlacementError("GENCTC 接触节点编号冲突或存在非四辊约束")
+    for number, name in enumerate(ROLL_NAMES, 2):
+        group = ids[rows[:, 3] == -number]
+        if not len(group):
+            raise PlacementError(f"GENCTC 未找到{name}接触节点，请检查网格和辊位")
+        gaps = clearance(points[group], roll_profile(data, number))
+        if gaps.max() > CONTACT_SEARCH_MM + CONTACT_TOLERANCE:
+            raise ContactSearchError(f"{name}接触节点超出搜索范围，最大间隙 {gaps.max():.4f} mm")
+
+
+def validate_ring_target(template, terminal, stage):
+    """按终态工件绕 Z 轴的最大节点半径复核 ODMAX。"""
+    _record(terminal, rb"CURSIM\s+" + str(stage).encode() + rb"\s+[^\r\n]+")
+    target = float(_record(template, rb"ODMAX\s+(\S+)")[1])
+    center = np.array(_record(terminal, rb"CNTRAX\s+1\s+([^\r\n]+)")[1].split()[:2], float)
+    if center.size != 2 or not np.isfinite(center).all() or not np.isfinite(target) or target <= 0:
+        raise ValueError(f"工步 {stage} 无法核对环件中心或目标外径 ODMAX")
+    diameter = float(2 * np.linalg.norm(workpiece(terminal)[:, :2] - center, axis=1).max())
+    if diameter + CONTACT_TOLERANCE < target:
+        raise ValueError(f"工步 {stage} 求解已结束，终态最大外径 {diameter:.3f} mm 未达到 "
+                         f"ODMAX {target:g} mm，停止该工况，请检查步数上限及停机原因")
+    return diameter, target
 
 
 def aligned_offset(source, target):
@@ -234,10 +323,6 @@ def save_preview(data, path):
         coords = " ".join(f"{u:.4f},{-v:.4f}" for u, v in line)
         svg.append(f'<polyline points="{coords}" stroke="{stroke}" fill="{fill}" stroke-width="3"/>')
     path.write_text("".join(svg) + "</svg>", encoding="utf8")
-
-class PlacementError(ValueError):
-    """当前工况不能安全进入求解。"""
-
 
 def _envelope(profile, low, high):
     # 分段线性半径在截面端点或区间内的辊肩处取最大值。

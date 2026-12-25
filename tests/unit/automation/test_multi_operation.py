@@ -81,6 +81,17 @@ def test_generate_multi_operation_samples_writes_only_sample_txt(tmp_path):
     assert not Path(path + ".json").exists()
 
 
+def test_third_stage_uses_fixed_gendb_flag(tmp_path):
+    ops = _operations(tmp_path)
+    ops.append(dict(ops[-1], name="third"))
+    samples = tmp_path / "three.txt"
+    samples.write_text("910\t810\t820\n")
+    task = MultiOperationTask("multi", str(samples), ops, str(tmp_path / "runs"), dry_run=True)
+    assert task.run()["status"] == "completed"
+    action = (tmp_path / "runs/0/op3/transition.KEY").read_text(encoding="utf-8")
+    assert "CURSIM 3 3 0\nGENDB 1 1 2\n" in action
+
+
 def test_multi_operation_lhs_default_keeps_requested_count(tmp_path):
     path = generate_multi_operation_samples(
         "multi", _operations(tmp_path), str(tmp_path), method="lhs",
@@ -116,6 +127,7 @@ def test_split_operation_key_keeps_source_and_excludes_workpiece_geometry(tmp_pa
 def test_transition_simulation_inherits_materials_and_enables_grain(tmp_path):
     simulation = tmp_path / "simulation.KEY"
     simulation.write_text(
+        "NSTART -1\nTNOW 0 0 0 0\nCURSIM 1 0 0\n"
         "TRANS        1       1       0       0       0\n"
         "NSTEP       60\n"
         "*\n"
@@ -129,6 +141,7 @@ def test_transition_simulation_inherits_materials_and_enables_grain(tmp_path):
         str(simulation), inherit_materials=True, enable_grain=True
     )
     text = simulation.read_text(encoding="utf-8")
+    assert not any(token in text for token in ("NSTART", "TNOW", "CURSIM"))
     assert "TRANS        1       1       0       0       1" in text
     assert "NSTEP       60" in text
     assert "MTNAME" not in text
@@ -298,6 +311,7 @@ def test_dry_run_completes_and_rebuild_skips_completed_operations(tmp_path):
     transition = work_dir / "0" / "op2" / "transition.KEY"
     text = transition.read_text(encoding="utf-8")
     assert text.index("OBJPOS") < text.index("object1_control.KEY")
+    assert "CURSIM 2 2 0\nGENDB 1 1 2\n" in text
     assert "DIEGEO 1" not in text
     for operation_index in (1, 2):
         operation_dir = work_dir / "0" / f"op{operation_index}"

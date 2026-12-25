@@ -1606,12 +1606,21 @@ class AutomationPage(QWidget, AsyncMixin):
         self.stage_label.setText(f"已生成 {len(paths)} 个 KEY 文件")
         self.progress.setValue(100)
 
+    def _solver_matches_task(self, definition) -> bool:
+        from mobo.automation.multi_operation import requires_native_solver
+
+        if (self.multi and self.solver_path.text().strip()
+                and requires_native_solver(definition.task_id, definition.operations)):
+            QMessageBox.warning(self, "TC4 环轧", "请选择原生 DEFORM 环境，清空 TC18 独立求解器目录后重试。")
+            return False
+        return True
+
     def run_calculation(self) -> None:
         sample = self.require_sample()
         if not sample:
             return
         definition = self.require_definition()
-        if definition is None:
+        if definition is None or not self._solver_matches_task(definition):
             return
         workspace = self.workspace_path.text()
         sample_range = self._sample_range()
@@ -1708,7 +1717,7 @@ class AutomationPage(QWidget, AsyncMixin):
         if not sample:
             return
         definition = self.require_definition()
-        if definition is None:
+        if definition is None or not self._solver_matches_task(definition):
             return
         workspace = self.workspace_path.text()
         sample_range = self._sample_range()
@@ -1865,6 +1874,9 @@ class AutomationPage(QWidget, AsyncMixin):
         if blocked:
             first = blocked[0]
             note += f"    装配停止 {len(blocked)}（双击查看）\n样本 {first[0]} · {first[5]}"
+        elif self.multi and invalid:
+            first = next(row for row in rows if row[3] == "failed")
+            note += f"\n样本 {first[0]} · {first[5]}（双击查看）"
         self.batch_summary.setText(
             f"求解完成 {solved}/{len(rows)}    求解失败 {failed}    待检查 {review}    "
             f"校验异常 {invalid}    提取失败 {missed}    提取完成 {extracted}{note}" if rows else "")

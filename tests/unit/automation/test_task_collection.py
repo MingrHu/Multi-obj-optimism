@@ -266,7 +266,8 @@ def test_multi_operation_progress_targets_export_checkpoint_saved_steps(
     task = SimpleNamespace(state={"samples": {"0": {"operations": operations}}})
     calls = []
 
-    def fake_export(db_path, output_dir):
+    def fake_export(db_path, output_dir, *, operation):
+        assert operation == len(calls) + 1
         calls.append((db_path, output_dir))
         return [f"{output_dir}/step_1.KEY", f"{output_dir}/step_60.KEY"]
 

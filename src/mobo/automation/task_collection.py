@@ -268,7 +268,7 @@ class MultiOperationTaskDefinition:
             )
             try:
                 result[operation_index] = export_saved_step_keys(
-                    checkpoint, str(output_dir)
+                    checkpoint, str(output_dir), operation=operation_index
                 )
             except Exception as exc:
                 logger.error(

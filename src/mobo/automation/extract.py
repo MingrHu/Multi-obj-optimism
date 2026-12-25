@@ -48,7 +48,18 @@ def export_terminal_key(db_file: str, save_dir: str) -> str:
     return _export_key(db_file, key_file, "")
 
 
-def export_saved_step_keys(db_file: str, save_dir: str) -> List[str]:
+def _operation_number(path: str) -> int:
+    with open(path, "rb") as stream:
+        for line in stream:
+            fields = line.split()
+            if fields and fields[0] == b"CURSIM" and len(fields) >= 2:
+                return int(fields[1])
+            if fields and fields[0] == b"RZ":
+                break
+    raise ValueError(f"保存步缺少工步标识 CURSIM：{path}")
+
+
+def export_saved_step_keys(db_file: str, save_dir: str, *, operation: int | None = None) -> List[str]:
     """查询并导出 DB 中实际存在的全部保存步，不猜测连续步号。"""
     os.makedirs(save_dir, exist_ok=True)
     key_files: List[str] = []
@@ -69,7 +80,9 @@ def export_saved_step_keys(db_file: str, save_dir: str) -> List[str]:
     for position, step in enumerate(steps, 1):
         key_file = derive_output_path(db_file, save_dir, f"_step_{step}", "KEY")
         try:
-            key_files.append(_export_key(db_file, key_file, str(step)))
+            exported = _export_key(db_file, key_file, str(step))
+            if operation is None or _operation_number(exported) == operation:
+                key_files.append(exported)
         except Exception:
             logger.error(
                 f"DB 保存步 KEY 提取中断: db={db_file}, step={step}, "
@@ -77,6 +90,8 @@ def export_saved_step_keys(db_file: str, save_dir: str) -> List[str]:
                 f"remaining={len(steps) - position}"
             )
             raise
+    if operation is not None and not key_files:
+        raise ValueError(f"检查点 DB 未找到工步 {operation} 的保存帧：{db_file}")
     logger.info(
         f"DB 保存步 KEY 提取完成: db={db_file}, exported_or_reused={len(key_files)}"
     )

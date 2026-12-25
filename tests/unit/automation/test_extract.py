@@ -5,9 +5,26 @@
 """
 
 import os
+from pathlib import Path
+
+import pytest
 
 from mobo.automation import extract
 from mobo.automation.config import DeformConfig
+
+
+def test_only_current_operation_frames(monkeypatch, tmp_path):
+    def export(db, key, step):
+        stage = 1 if step in ("-1", "1") else 2
+        Path(key).write_text(f"CURSIM {stage} {stage} 0\n")
+
+    monkeypatch.setattr(extract, "db_to_key", export)
+    monkeypatch.setattr(extract, "query_db_steps", lambda _: [-2, -1, 1, 2])
+    frames = extract.export_saved_step_keys("test.DB", str(tmp_path), operation=2)
+    assert len(frames) == 2
+    assert all(Path(path).read_text().startswith("CURSIM 2") for path in frames)
+    with pytest.raises(ValueError, match="未找到工步 3"):
+        extract.export_saved_step_keys("test.DB", str(tmp_path), operation=3)
 
 
 def test_export_saved_steps_uses_database_step_list(monkeypatch, tmp_path):

@@ -1266,6 +1266,10 @@ def test_tc4_import_sorts_keys_and_configures_three_stages(monkeypatch, tmp_path
     assert not any(op.get("enable_grain") for op in definition.operations)
     assert all(t.target_name != "grain_morph" for t in definition.targets)
     assert "无晶粒" in page.stage_label.text()
+    assert page._solver_matches_task(definition)
+    monkeypatch.setattr(module.QMessageBox, "warning", lambda *args: None)
+    page.solver_path.setText("tc18")
+    assert not page._solver_matches_task(definition)
     assert not page.sample_path.text()
     page.close()
     app.processEvents()
@@ -2320,6 +2324,12 @@ def test_multi_operation_progress_counts_only_final_step(monkeypatch):
         assert page.batch_table.item(0, 2).text() == "装配停止"
         assert "芯辊与内孔相交" in page.batch_summary.text()
         assert "求解失败 0" in page.batch_summary.text()
+        task.state["samples"]["0"]["operations"]["1"] = {
+            "solve": "completed", "validation": "failed", "error": "未达到 ODMAX 1200 mm",
+        }
+        page.refresh_progress(task)
+        assert "未达到 ODMAX 1200 mm" in page.batch_summary.text()
+        assert "校验异常 1" in page.batch_summary.text()
     finally:
         page.close()
         app.processEvents()

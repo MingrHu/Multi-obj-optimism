@@ -21,8 +21,12 @@ from mobo.common.logging import logger
 
 from .execution_control import BatchStopped, batch_scope, current_control, check_stopped
 from .keyfile import apply_parameters, write_parameterized_key
-from .ring_placement import (PlacementError, check_placement, check_transfer, fit_rolls,
-                             grain_sizes, verify_transfer, workpiece, aligned_offset, save_preview, contact_data, verify_contacts)
+from .ring_placement import (
+    CONTACT_SEARCH_MM, ContactSearchError, PlacementError, aligned_offset, check_placement,
+    check_transfer, fit_rolls, grain_sizes, save_preview, transfer_search_ranges,
+    isolated_self_contact_fix, validate_ring_target, verify_contacts, verify_history,
+    verify_native_contacts, verify_transfer, workpiece,
+)
 from .sampling import generate_full_factorial, generate_lhs, save_samples
 from .solver import (
     _interprocess_lock,
@@ -35,6 +39,12 @@ from .solver import (
 )
 
 Operation = Dict[str, Any]
+
+
+def requires_native_solver(task_id, operations):
+    return task_id in {"tc4-ring-multi-task-1", "tc4-ring-three-stage"} or any(
+        op.get("fixed_ring_dies") or op.get("adaptive_rolls") for op in operations
+    )
 
 
 def _roll_actions(shifts):
@@ -166,6 +176,8 @@ def _prepare_transition_simulation(
     """准备换模控制片段，同时保留前序 DB 中的材料与晶粒历史。"""
     with open(path, "r", encoding="utf-8") as f:
         lines = f.readlines()
+    # DBREAD 已恢复步号、累计时间和工步标识，单工步模板的初值会覆盖历史帧。
+    lines = [line for line in lines if not re.match(r"^\s*(NSTART|TNOW|CURSIM)\b", line)]
     if inherit_materials:
         # DBREAD 已带入前序材料和晶粒状态，后续模板不得再次覆盖材料段。
         material_mark = next(
@@ -303,7 +315,8 @@ class MultiOperationTask:
             for i, op in enumerate(self.operations)
         ):
             raise ValueError("TC4 需要三个工步，装配和晶粒选项须一致，后续工步须继承材料")
-        digest = hashlib.sha256(json.dumps(self.operations, sort_keys=True, default=str).encode())
+        digest = hashlib.sha256(b"tc4-native-contact-v1")
+        digest.update(json.dumps(self.operations, sort_keys=True, default=str).encode())
         for i, op in enumerate(self.operations):
             data = Path(op["template_key"]).read_bytes()
             digest.update(data)
@@ -523,8 +536,6 @@ class MultiOperationTask:
                 return None
             shifts, _ = fit_rolls(data, dies, offset, stage, float(op["roll_limit_mm"]) if "roll_limit_mm" in op else None)
             self._set_operation(sample, stage, roll_shifts_mm=shifts, offset_mm=offset)
-            contact = Path(self._operation_dir(sample, stage), "contact.KEY")
-            contact.write_text(contact_data(data, dies, offset, shifts), encoding="ascii")
             return shifts
         except ValueError as exc:
             raise PlacementError(f"工步 {stage} 装配停止：{exc}") from exc
@@ -542,7 +553,7 @@ class MultiOperationTask:
             action = Path(tmp, "place.KEY")
             action.write_text(
                 f"DBREAD 0\n{candidate}\n" + _roll_actions(shifts)
-                + f"INICTC 1\nKFREAD 1\n{Path(key).with_name('contact.KEY')}\nGENDB 1 1 1\n{candidate}\n", encoding="utf-8")
+                + f"INICTC 1\nGENCTC {CONTACT_SEARCH_MM:g}\nCURSIM 1 1 0\nGENDB 1 1 1\n{candidate}\n", encoding="utf-8")
             run_key_actions(str(action))
             self._verify_ring_db(sample, 1, str(candidate), key, [0, 0, 0], shifts)
             os.replace(candidate, db)
@@ -603,7 +614,6 @@ class MultiOperationTask:
         shifts = None
         if self.fixed_ring_dies and not self.dry_run:
             shifts = self._placement(sample_index, operation_index, previous_terminal, offset)
-        shutil.copy2(previous_db, db_path)
         name = str(operation.get("name") or f"Operation {operation_index}")
         lines = [
             # 先恢复前序完整状态，再叠加下一工步控制并对齐工件。
@@ -623,22 +633,52 @@ class MultiOperationTask:
         if shifts:
             lines.append(_roll_actions(shifts))
         # 最后加载接触关系，并在同一 DB 中创建新工步。
-        lines.extend([
-            "KFREAD 1\n", parts["inter_object"] + "\n", "INICTC 1\n",
-            f"KFREAD 1\n{Path(operation_dir, 'contact.KEY')}\n" if shifts else "",
+        lines.extend(["KFREAD 1\n", parts["inter_object"] + "\n", "INICTC 1\n"])
+        finish = [
             "OPRNAM\n", name + "\n", "SIMNAM\n", name + "\n",
             f"CURSIM {operation_index} {operation_index} 0\n",
-            f"GENDB 1 1 {operation_index}\n", db_path + "\n",
-        ])
-        action_path = os.path.join(operation_dir, "transition.KEY")
-        with open(action_path, "w", encoding="utf-8") as f:
-            f.writelines(lines)
-        if not self.dry_run:
-            run_key_actions(action_path)
-            if self.fixed_ring_dies:
-                self._verify_ring_db(sample_index, operation_index, db_path, previous_terminal, offset, shifts)
+            "GENDB 1 1 2\n", db_path + "\n",
+        ]
+        action = Path(operation_dir, "transition.KEY")
+        if not self.fixed_ring_dies:
+            shutil.copy2(previous_db, db_path)
+            action.write_text("".join(lines + finish), encoding="utf-8")
+            if not self.dry_run:
+                run_key_actions(str(action))
+            return
+        ranges = transfer_search_ranges(
+            Path(previous_terminal).read_bytes(), Path(parameterized).read_bytes(), offset, shifts
+        )
+        self._build_ring_transition(sample_index, operation_index, previous_db, db_path, previous_terminal,
+                                    offset, shifts, action, lines, finish, ranges)
 
-    def _verify_ring_db(self, sample, stage, db, previous, offset, shifts):
+    def _build_ring_transition(self, sample, stage, previous_db, db, previous, offset, shifts,
+                               action, lines, finish, ranges):
+        for search in ranges:
+            check_stopped()
+            shutil.copy2(previous_db, db)
+            action.write_text("".join([*lines, f"GENCTC {search:.8f}\n", *finish]), encoding="utf-8")
+            run_key_actions(str(action))
+            try:
+                fix = self._verify_ring_db(sample, stage, db, previous, offset, shifts, allow_fix=True)
+                if fix:
+                    contacts = action.with_name("verified_contacts.KEY")
+                    contacts.write_bytes(fix)
+                    logger.warning(f"样本 {sample + 1} 工步 {stage} 排除孤立 -201 约束，从检查点重建并复核四辊接触")
+                    check_stopped()
+                    shutil.copy2(previous_db, db)
+                    action.write_text("".join([*lines, f"KFREAD 1\n{contacts}\n", *finish]), encoding="utf-8")
+                    run_key_actions(str(action))
+                    self._verify_ring_db(sample, stage, db, previous, offset, shifts, expected=fix)
+            except ContactSearchError as exc:
+                if search == ranges[-1]:
+                    raise
+                logger.warning(f"样本 {sample + 1} 工步 {stage} 搜索范围 {search:.5f} mm：{exc}，缩小范围重新建库")
+                continue
+            self._set_operation(sample, stage, contact_search_mm=search, isolated_contact_fix=bool(fix))
+            return
+
+    def _verify_ring_db(self, sample, stage, db, previous, offset, shifts, *, allow_fix=False, expected=None):
         if not os.path.isfile(db) or not os.path.getsize(db):
             raise PlacementError(f"工步 {stage} 装配 DB 缺失，无法进行回读校验")
         with tempfile.TemporaryDirectory(dir=os.path.dirname(db)) as tmp:
@@ -651,9 +691,19 @@ class MultiOperationTask:
                 )
                 directory = Path(self._operation_dir(sample, stage))
                 actual = Path(exported).read_bytes()
-                if shifts:
-                    verify_contacts(actual, (directory / "contact.KEY").read_bytes())
+                if stage > 1:
+                    verify_history(Path(previous).read_bytes(), actual)
+                if allow_fix:
+                    fix = isolated_self_contact_fix(actual, Path(previous).read_bytes(),
+                                                    Path(self._parameterized_key_path(sample, stage)).read_bytes())
+                    if fix:
+                        return fix
+                if expected:
+                    verify_contacts(actual, expected)
+                verify_native_contacts(actual)
                 save_preview(actual, directory / "placement.svg")
+            except ContactSearchError as exc:
+                raise ContactSearchError(f"工步 {stage} 装配回读未通过：{exc}") from exc
             except (ValueError, FileNotFoundError) as exc:
                 raise PlacementError(f"工步 {stage} 装配回读未通过：{exc}") from exc
         self._set_operation(sample, stage, placement_mm=gaps, offset_mm=offset)
@@ -750,6 +800,10 @@ class MultiOperationTask:
         grain_required = bool(operation.get("enable_grain")) or bool(
             next_operation and next_operation.get("enable_grain")
         )
+        if self.fixed_ring_dies:
+            template = Path(self._parameterized_key_path(sample_index, operation_index))
+            diameter, target = validate_ring_target(template.read_bytes(), Path(terminal).read_bytes(), operation_index)
+            self._set_operation(sample_index, operation_index, diameter_mm=diameter, target_mm=target)
         if self.fixed_ring_dies and self.grain:
             grain_sizes(Path(terminal).read_bytes())
         elif grain_required and not _has_grain_state(terminal):
@@ -865,6 +919,8 @@ class MultiOperationTask:
 
     def _run_locked(self) -> Dict[str, Any]:
         """在取得分片级跨进程锁后执行任务。"""
+        if getattr(current_control(), "runtime", None) and requires_native_solver(self.task_id, self.operations):
+            raise ValueError("TC4 环轧不能使用 TC18 独立求解器，请清空求解器目录并使用原生 DEFORM。")
         if self.fixed_ring_dies and self.dry_run:
             raise ValueError("装配检查依赖真实终态，请使用生成 KEY 预览参数或取消试运行")
         # 1 准备DB
