@@ -26,7 +26,9 @@ Windows 一键安装（推荐，包含桌面 UI）：
 ```
 
 也可双击仓库根目录的 `install_windows.cmd`。不需要预先激活 `.venv`、安装 Bash 或修改系统执行策略。
-入口启动 Windows PowerShell，自动复用可用的64位 Python 3.11/3.12；找不到时从 Python 官方下载
+入口启动 Windows PowerShell，默认查找非 Conda 的 64 位 CPython 3.12。
+脚本依次检查现有 `.venv`、仓库本地 Python、系统命令、注册表和 Python 启动器。
+如果只找到 Anaconda、Miniconda、Python 3.11 或 3.13 等不符合默认条件的解释器，脚本会从 Python 官网下载
 并验证签名，将 Python 3.12.10 安装到仓库 `.tools/python312`。该版本是 Python 3.12 最后一个
 提供官方 Windows 安装器的完整维护版本，已有合适解释器时不会降级它。
 缺少 Microsoft Visual C++ x64 运行库时，从微软官方下载并验证签名后安装；Windows 可能弹出管理员授权。
@@ -37,7 +39,9 @@ Windows 一键安装（推荐，包含桌面 UI）：
 脚本安装 CPU PyTorch、完整运行/算法依赖、开发工具、当前包及 GUI；逐步检查退出码，
 最后执行 `pip check`、完整算法/API 入口导入、QtCharts 导入及文档检查。
 只有全部检查通过才输出 `SUCCESS`，失败立即停止并返回非零退出码。
-默认复用现有 `.venv`，重新执行即可按当前锁定清单更新依赖；不要把旧服务器的 `.venv` 直接复制过来。
+脚本复用基础解释器匹配的 `.venv`，并按当前锁定清单更新依赖。
+如果旧环境不可用或基础解释器不同（例如从 Anaconda 切换到仓库本地 Python），脚本会先备份再重建。
+不要把旧服务器的 `.venv` 直接复制过来。
 对迁移来的环境、版本冲突环境或需要干净重装的环境，先关闭使用该环境的程序，再执行：
 
 ```powershell

@@ -39,9 +39,9 @@ Windows 一键安装（含完整算法依赖、开发工具和桌面 UI）：
 ```
 
 也可双击根目录 `install_windows.cmd`，无需预先安装 Bash 或激活虚拟环境。
-脚本自动探测 Python，缺少时安装仓库本地64位 Python 3.12，并检查/补装 Visual C++ 运行库。
-重复运行会按仓库锁定清单更新现有环境。迁移或冲突环境使用
-`.\install_windows.cmd -Recreate`，旧 `.venv` 会备份保留；支持用 `-PythonPath` 指定解释器。
+脚本默认选用非 Conda 的 64 位 CPython 3.12，找不到时自动下载并安装到仓库内，同时检查并补装 Visual C++ 运行库。
+重复运行会更新匹配的环境。如果原 `.venv` 的基础解释器与所选解释器不同，脚本会自动备份并重建环境。
+可用 `.\install_windows.cmd -Recreate` 强制重建，或用 `-PythonPath` 指定解释器。
 安装流程逐步校验退出码，完整导入自检通过后才显示成功。参数、下载来源及 DEFORM 配置边界统一见
 [`requirements/README.md`](requirements/README.md#推荐安装方式)。
 

@@ -54,19 +54,24 @@ Write-Output 'FALLBACK_OK'
     assert 'FALLBACK_OK' in output
 
 
-def test_launcher_falls_back_from_312_to_311(run_ps, tmp_path):
+def test_default_skips_conda_and_311_but_allows_explicit_311(run_ps, tmp_path):
     output = run_ps(f"""
-function Get-Command {{ param($Name); if ($Name -eq 'py') {{ return [pscustomobject]@{{Source='py.exe'}} }} }}
+function Get-Command {{ param($Name); return [pscustomobject]@{{Source=$Name}} }}
 function Get-PythonInfo {{
     param($FilePath, $PrefixArguments)
-    if ($PrefixArguments -contains '-3.11') {{ return [pscustomobject]@{{minor=11;bits=64}} }}
-    return $null
+    if ($FilePath -eq 'python') {{ return [pscustomobject]@{{minor=12;implementation='cpython';conda=$true}} }}
+    if ($FilePath -like '*Scripts*') {{
+        return [pscustomobject]@{{minor=12;implementation='cpython';version='packaged by Anaconda, Inc.'}}
+    }}
+    return [pscustomobject]@{{minor=11;implementation='cpython'}}
 }}
 $found = Get-CompatiblePython -ProjectDir {quote(tmp_path)}
-if ($found.minor -ne 11) {{ throw 'Missing launcher fallback' }}
-Write-Output 'LAUNCHER_OK'
+if ($found) {{ throw 'Unexpected default interpreter' }}
+$manual = Get-CompatiblePython -ProjectDir {quote(tmp_path)} -PythonPath 'python311.exe'
+if ($manual.minor -ne 11) {{ throw 'Explicit interpreter ignored' }}
+Write-Output 'SELECTION_OK'
 """)
-    assert 'LAUNCHER_OK' in output
+    assert 'SELECTION_OK' in output
 
 
 def test_native_failure_throws_and_prevents_following_steps(run_ps):
@@ -247,10 +252,49 @@ function Get-Item {{
 }}
 function Get-PythonInfo {{
     param($FilePath)
-    if ($FilePath -eq 'registered-python.exe') {{ return [pscustomobject]@{{minor=12;bits=64}} }}
+    if ($FilePath -eq 'registered-python.exe') {{ return [pscustomobject]@{{minor=12;bits=64;implementation='cpython'}} }}
 }}
 $info = Get-CompatiblePython -ProjectDir {quote(tmp_path)}
 if ($info.minor -ne 12) {{ throw 'Registered runtime not discovered' }}
 Write-Output 'REGISTRY_OK'
 """)
     assert 'REGISTRY_OK' in output
+
+
+def test_conda_venv_is_backed_up_and_local_python_reused(run_ps, tmp_path):
+    project = tmp_path / 'project with spaces'
+    (project / 'scripts').mkdir(parents=True)
+    (project / '.venv').mkdir()
+    (project / '.venv' / 'old.txt').write_text('preserved')
+    script = project / 'scripts' / SCRIPT.name
+    shutil.copy2(SCRIPT, script)
+    output = run_ps(f"""
+. {quote(script)}
+$script:localPython = Join-Path {quote(project)} '.tools\\python312\\python.exe'
+$script:created = 0
+function Get-Command {{ param($Name); return [pscustomobject]@{{Source=$Name}} }}
+function Get-PythonInfo {{
+    param($FilePath)
+    if ($FilePath -like '*\\.venv\\*' -and !$script:created) {{
+        return [pscustomobject]@{{minor=12;implementation='cpython';conda=$true;base='conda.exe'}}
+    }}
+    if ($FilePath -eq $script:localPython -or $FilePath -like '*\\.venv\\*') {{
+        return [pscustomobject]@{{minor=12;implementation='cpython';base=$script:localPython;executable=$FilePath}}
+    }}
+}}
+function Install-ProjectPython {{ throw 'Unexpected download' }}
+function Set-DeformEnvironment {{}}
+function Invoke-CheckedCommand {{
+    param($FilePath,$ArgumentList,$Step)
+    if ($Step -eq 'Create .venv') {{
+        if ($FilePath -ne $script:localPython) {{ throw 'Wrong Python' }}
+        $script:created++
+        $null = New-Item -ItemType Directory -Path $ArgumentList[2]
+    }}
+}}
+Invoke-MoboSetup -WithGui -SkipVCRuntime
+Invoke-MoboSetup -WithGui -SkipVCRuntime
+if ($script:created -ne 1) {{ throw 'Expected one rebuild' }}
+""")
+    assert output.count('SUCCESS: all requested') == 2
+    assert next(project.glob('.venv.backup-*/old.txt')).read_text() == 'preserved'

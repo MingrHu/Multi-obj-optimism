@@ -16,7 +16,15 @@ function Get-PythonInfo {
     # A failed py launcher writes stderr in PowerShell 5.1. It must not abort discovery.
     $ErrorActionPreference = 'Continue'
     $PSNativeCommandUseErrorActionPreference = $false
-    $probe = "import json,struct,sys; print(json.dumps(dict(executable=sys.executable,base=getattr(sys,'_base_executable',sys.executable),major=sys.version_info.major,minor=sys.version_info.minor,bits=struct.calcsize('P')*8,version=sys.version)))"
+    $probe = @'
+import json, os, struct, sys
+print(json.dumps(dict(
+    executable=sys.executable, base=getattr(sys, '_base_executable', sys.executable),
+    major=sys.version_info.major, minor=sys.version_info.minor, bits=struct.calcsize('P')*8,
+    version=sys.version, implementation=sys.implementation.name,
+    conda=os.path.isdir(os.path.join(sys.base_prefix, 'conda-meta'))
+)))
+'@
     try {
         $global:LASTEXITCODE = -1
         $output = & $FilePath @PrefixArguments -c $probe 2>$null
@@ -27,6 +35,12 @@ function Get-PythonInfo {
         }
     } catch { Write-Verbose "Python probe failed: $FilePath ($_)" }
     return $null
+}
+
+function Test-DefaultPython {
+    param($Info)
+    return ($Info -and $Info.minor -eq 12 -and $Info.implementation -eq 'cpython' -and
+        -not $Info.conda -and $Info.version -notmatch 'Anaconda|conda-forge|Miniconda')
 }
 
 function Get-CompatiblePython {
@@ -43,23 +57,20 @@ function Get-CompatiblePython {
     $candidates += ,@('python3')
     # Also find registered runtimes installed without PATH or a launcher.
     foreach ($registryRoot in @('HKCU:\Software\Python\PythonCore', 'HKLM:\Software\Python\PythonCore')) {
-        foreach ($version in @('3.12', '3.11')) {
-            $key = Get-Item -LiteralPath (Join-Path $registryRoot "$version\InstallPath") -ErrorAction SilentlyContinue
-            if (-not $key) { continue }
-            $registered = $key.GetValue('ExecutablePath')
-            if (-not $registered -and $key.GetValue('')) { $registered = Join-Path $key.GetValue('') 'python.exe' }
-            if ($registered) { $candidates += ,@($registered) }
-        }
+        $key = Get-Item -LiteralPath (Join-Path $registryRoot '3.12\InstallPath') -ErrorAction SilentlyContinue
+        if (-not $key) { continue }
+        $registered = $key.GetValue('ExecutablePath')
+        if (-not $registered -and $key.GetValue('')) { $registered = Join-Path $key.GetValue('') 'python.exe' }
+        if ($registered) { $candidates += ,@($registered) }
     }
     $candidates += ,@('py', '-3.12')
-    $candidates += ,@('py', '-3.11')
     foreach ($candidate in $candidates) {
         $command = Get-Command $candidate[0] -ErrorAction SilentlyContinue
         if (-not $command) { continue }
         if ($command.Source -like '*\Microsoft\WindowsApps\python*.exe') { continue }
         $prefix = @($candidate | Select-Object -Skip 1)
         $info = Get-PythonInfo -FilePath $candidate[0] -PrefixArguments $prefix
-        if ($info) { return $info }
+        if (Test-DefaultPython $info) { return $info }
     }
     return $null
 }
@@ -111,7 +122,7 @@ function Install-ProjectPython {
     $process = Start-Process -FilePath $installer -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden
     if ($process.ExitCode -notin @(0, 3010)) { throw "Python installer failed: $($process.ExitCode)" }
     $info = Get-PythonInfo -FilePath (Join-Path $target 'python.exe')
-    if (-not $info) { throw 'Python installation did not produce a working interpreter.' }
+    if (-not (Test-DefaultPython $info)) { throw 'Python installation did not produce a working 64-bit CPython 3.12.' }
     return $info
 }
 
@@ -191,13 +202,16 @@ function Invoke-MoboSetup {
     $python = Join-Path $venv 'Scripts\python.exe'
     $info = Get-CompatiblePython -ProjectDir $project -PythonPath $PythonPath
     if (-not $info) {
-        if ($NoAutoPython) { throw 'No compatible Python found. Supply -PythonPath or allow automatic installation.' }
+        if ($NoAutoPython) { throw 'No compatible Python found (non-Conda x64 CPython 3.12). Supply -PythonPath or allow automatic installation.' }
+        Write-Host '==> No non-Conda x64 CPython 3.12 found. Installing Python 3.12.10.'
         $info = Install-ProjectPython -ProjectDir $project
     }
     Write-Host "==> Python $($info.version) [$($info.executable)]"
     if (-not $SkipVCRuntime) { Install-VCRuntime -ProjectDir $project }
     $venvInfo = Get-PythonInfo -FilePath $python
-    if ((Test-Path -LiteralPath $venv) -and ($Recreate -or -not $venvInfo)) {
+    $differentBase = $venvInfo -and ($venvInfo.base -ne $info.base)
+    if ((Test-Path -LiteralPath $venv) -and ($Recreate -or -not $venvInfo -or $differentBase)) {
+        if ($differentBase) { Write-Host "==> Switching .venv base from $($venvInfo.base) to $($info.base)" }
         # Select the BASE interpreter BEFORE moving an active .venv, including when called from (.venv).
         $baseInfo = Get-PythonInfo -FilePath $info.base
         if (-not $baseInfo) { throw 'Cannot locate a working base Python. Supply -PythonPath before recreating.' }
@@ -207,7 +221,8 @@ function Invoke-MoboSetup {
     if (-not (Test-Path -LiteralPath $venv)) {
         Invoke-CheckedCommand -FilePath $info.executable -ArgumentList @('-m', 'venv', $venv) -Step 'Create .venv'
     }
-    if (-not (Get-PythonInfo -FilePath $python)) { throw 'Project .venv did not pass Python 3.11/3.12 x64 validation.' }
+    $verified = Get-PythonInfo -FilePath $python
+    if (-not $verified -or $verified.base -ne $info.base) { throw 'Project .venv does not use the selected Python interpreter.' }
     $pipArgs = @()
     if ($PipIndex) { $pipArgs = @('--index-url', $PipIndex) }
     Invoke-CheckedCommand -FilePath $python -ArgumentList (@('-m', 'pip', 'install', '--upgrade', 'pip', 'setuptools', 'wheel') + $pipArgs) -Step 'Update pip tooling'
