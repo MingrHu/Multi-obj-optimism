@@ -10,6 +10,7 @@ from mobo.common.ring_control import (
     MAIN_STROKE, STOP_STROKE, TRAPEZOID_STROKE, RECOVERY_SPEED_RATIO,
     RECOVERY_RAMP_DISTANCE, RECOVERY_END_DISTANCE, rigid_die_temperatures,
 )
+from mobo.common.tc18_control import DEFAULT_DIE_GAP_MM, INITIAL_DIE_GAP_MM, checked_die_gap
 
 from .base import LineReplacement, ParameterBinding
 
@@ -133,14 +134,22 @@ def _replace_nodal_temperature(
 def _check_tc18_template(lines: Sequence[str]) -> None:
     """在生成样本前核对用户子程序与合模控制 防止误用普通模锻模板或终态文件"""
     records = {}
-    required = {"USRSUB", "UENAME", "MDSOBJ", "STROKE"}
+    references = {}
+    required = {"USRSUB", "UENAME", "MDSOBJ", "STROKE", "REFPOS"}
     for i, line in enumerate(lines):
-        if not line.lstrip().startswith(("USRSUB", "UENAME", "MDSOBJ", "STROKE")):
+        if not line.lstrip().startswith(("USRSUB", "UENAME", "MDSOBJ", "STROKE", "REFPOS")):
             continue
         tokens = line.split()
         name = tokens[0]
         if name not in required:
             continue
+        if name == "REFPOS" and tokens[1:2] in (["2"], ["3"]):
+            if len(tokens) != 6 or tokens[1] in references:
+                raise ValueError("TC18 初态模具 REFPOS 格式错误或重复")
+            references[tokens[1]] = float(tokens[-1])
+            continue
+        if name == "MDSOBJ" and tokens[1:2] != ["2"]:
+            raise ValueError("TC18 合模控制对象应为上模 2")
         obj = "1" if name in {"USRSUB", "UENAME"} else "2"
         if tokens[1:2] != [obj]:
             continue
@@ -151,8 +160,14 @@ def _check_tc18_template(lines: Sequence[str]) -> None:
             raise ValueError("TC18 用户变量第 3 列应为 avergs_")
     if records.get("USRSUB") != ["1"] or records.get("UENAME") != ["4"]:
         raise ValueError("TC18 模板需要 USRSUB 1 1 和 UENAME 1 4")
-    if list(map(float, records.get("MDSOBJ", []))) != [3, 3, 2]:
-        raise ValueError("TC18 模板要求上下模参考点 Z 向间距达到 2 mm 时停止")
+    if references.keys() != {"2", "3"} or not math.isclose(
+        references["3"] - references["2"], INITIAL_DIE_GAP_MM, abs_tol=1e-6
+    ):
+        raise ValueError("TC18 初始模具参考点间距与标准 KEY 不符")
+    stop = records.get("MDSOBJ", [])
+    if len(stop) != 3 or stop[:2] != ["3", "3"]:
+        raise ValueError("TC18 模板要求对象 2/3 沿 Z 方向合模")
+    checked_die_gap(stop[2])
     if list(map(float, records.get("STROKE", []))) != [0, 0, 0]:
         raise ValueError("TC18 要求上模初始 STROKE 为零")
 
@@ -168,6 +183,11 @@ def replace_tc18_parameters(
         "shear_friction_factor": ("workpiece", 0.2, 0.4),
         "contact_heat_transfer": ("workpiece", 3, 7),
     }
+    fixed = [b for b in bindings if b.name == "die_gap_mm"]
+    if len(fixed) > 1 or (fixed and fixed[0].object_name != "both_dies"):
+        raise ValueError("TC18 合模间距应唯一绑定 both_dies")
+    gap = checked_die_gap(fixed[0].value) if fixed else DEFAULT_DIE_GAP_MM
+    bindings = [b for b in bindings if b.name != "die_gap_mm"]
     if len(bindings) != len(expected) or {b.name for b in bindings} != set(expected):
         raise ValueError("TC18 必须使用完整的五个工艺参数")
     values = {}
@@ -177,9 +197,11 @@ def replace_tc18_parameters(
             raise ValueError(f"TC18 {b.name} 要求对象 {obj} 且取值在 [{low}, {high}]")
         values[b.name] = format_deform_float(b.value)
 
+    values["die_gap_mm"] = format_deform_float(str(gap))
     _check_tc18_template(lines)
     # 坯料初温由共享的 workpiece_temperature 替换器写入
     fields = {("MOVCTL", "2"): ("top_die_speed", ("1", "0", "0", "0", "1"))}
+    fields["MDSOBJ", "2"] = ("die_gap_mm", ("3", "3"))
     for die in ("2", "3"):
         fields["NDTMP", die] = ("die_temperature", ("0",))
         fields["FRCFAC", "1", die] = ("shear_friction_factor", ("1", "0"))
@@ -188,7 +210,7 @@ def replace_tc18_parameters(
     found = set()
     for i, line in enumerate(lines):
         tokens = line.split()
-        if not tokens or tokens[0] not in {"MOVCTL", "NDTMP", "FRCFAC", "IHTCOF"}:
+        if not tokens or tokens[0] not in {"MOVCTL", "MDSOBJ", "NDTMP", "FRCFAC", "IHTCOF"}:
             continue
         key = tuple(tokens[:3] if tokens[0] in {"FRCFAC", "IHTCOF"} else tokens[:2])
         if key not in fields:

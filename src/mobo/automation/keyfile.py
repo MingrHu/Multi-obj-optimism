@@ -108,7 +108,8 @@ def _apply_document_replacers(
 
 
 def generate_key_files(template_path: str, param_table: List[List[str]], save_dir: str,
-                       *, sample_indices: Sequence[int] | None = None) -> List[str]:
+                       *, sample_indices: Sequence[int] | None = None,
+                       die_gap_mm: float | None = None) -> List[str]:
     """把工艺参数写入模板 KEY，批量生成输入 KEY 文件。
 
     ``param_table`` 前两行为固定表头：第 0 行是参数名、第 1 行是对象名；从第 2 行起
@@ -133,9 +134,15 @@ def generate_key_files(template_path: str, param_table: List[List[str]], save_di
         template_lines = f.readlines()
 
     param_names, object_names = param_table[0], param_table[1]
+    # 固定参数只参与 KEY 替换，保留原始样本及数据集列序。
+    if die_gap_mm is not None:
+        param_names = [*param_names, "die_gap_mm"]
+        object_names = [*object_names, "both_dies"]
 
     for sample_idx, (values, out_path) in enumerate(zip(
             param_table[2:], generated, strict=True)):
+        if die_gap_mm is not None:
+            values = [*values, str(die_gap_mm)]
         new_lines = apply_parameters(template_lines, param_names, object_names, values)
         if os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
             with open(out_path, "r", encoding="utf-8", newline="") as f:

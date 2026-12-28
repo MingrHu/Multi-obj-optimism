@@ -64,6 +64,7 @@ def definition_to_dict(definition: TaskDefinition) -> dict[str, Any]:
     return common | {
         "kind": "single",
         "template_key": definition.template_key,
+        **({"die_gap_mm": definition.die_gap_mm} if definition.die_gap_mm is not None else {}),
         "parameters": [dict(parameter) for parameter in definition.parameters],
     }
 
@@ -102,6 +103,7 @@ def definition_from_dict(payload: dict[str, Any]) -> TaskDefinition:
             name=name,
             workspace=workspace,
             template_key=str(payload["template_key"]),
+            die_gap_mm=payload.get("die_gap_mm"),
             parameters=tuple(dict(item) for item in payload.get("parameters") or []),
             targets=targets,
         )

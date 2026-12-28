@@ -187,6 +187,24 @@ class TaskDefinitionEditor(QWidget):
             "输入参数",
         )
 
+        if not multi:
+            from mobo.common.tc18_control import DEFAULT_DIE_GAP_MM
+
+            self.gap_panel = QWidget()
+            gap_layout = QHBoxLayout(self.gap_panel)
+            gap_layout.setContentsMargins(0, 0, 0, 0)
+            self.default_gap_text = str(DEFAULT_DIE_GAP_MM)
+            self.die_gap_mm = QLineEdit(self.default_gap_text)
+            self.die_gap_mm.setMaximumWidth(100)
+            self.die_gap_mm.setToolTip("上下模参考点 Z 向终止间距。更改间距后请使用新工作区。")
+            gap_layout.addWidget(QLabel("合模间距（mm）"))
+            gap_layout.addWidget(self.die_gap_mm)
+            gap_layout.addWidget(QLabel("全批固定，不参与抽样"))
+            gap_layout.addStretch()
+            self.tabs.widget(0).layout().insertWidget(0, self.gap_panel)
+            self.gap_panel.hide()
+            self.parameter_table.model().rowsRemoved.connect(self._refresh_gap_panel)
+
         self.target_table = DefinitionTable(
             ["输出列名", "提取目标", "对象", "工步（逗号）", "分量", "全过程", "工件类型"]
         )
@@ -277,12 +295,21 @@ class TaskDefinitionEditor(QWidget):
         if selected:
             self.operation_table.setItem(row, 1, _item(selected))
 
+    def _refresh_gap_panel(self) -> None:
+        table = self.parameter_table
+        self.gap_panel.setVisible(any(
+            table.text(i, 1) == "top_die_speed" for i in range(table.rowCount())
+        ))
+
     def add_parameter(self) -> None:
         row = self.parameter_table.rowCount()
         names = self._parameter_names()
         self.parameter_table.append_row(["1", "", "workpiece", "0", "1"])
         self.parameter_table.set_options(row, 1, names, names[0] if names else "")
         self.parameter_table.set_options(row, 2, self._object_names(), "workpiece")
+        if not self.multi:
+            self.parameter_table.cellWidget(row, 1).currentTextChanged.connect(self._refresh_gap_panel)
+            self._refresh_gap_panel()
 
     def add_target(self) -> None:
         row = self.target_table.rowCount()
@@ -300,6 +327,8 @@ class TaskDefinitionEditor(QWidget):
         if self.multi:
             self.roll_mode.setCurrentIndex(0)
             self.roll_limit.clear()
+        else:
+            self.die_gap_mm.setText(self.default_gap_text)
         self.task_name.clear()
         self.parameter_table.setRowCount(0)
         self.target_table.setRowCount(0)
@@ -356,6 +385,8 @@ class TaskDefinitionEditor(QWidget):
                         row, 2, self._object_names(), ", ".join(str(value) for value in objects)
                     )
         else:
+            gap = getattr(definition, "die_gap_mm", None)
+            self.die_gap_mm.setText(self.default_gap_text if gap is None else str(gap))
             for parameter in definition.parameters:
                 objects = parameter.get("objects") or [parameter.get("object", "")]
                 row = self.parameter_table.rowCount()
@@ -374,6 +405,8 @@ class TaskDefinitionEditor(QWidget):
                 self.parameter_table.set_options(
                     row, 2, self._object_names(), ", ".join(str(value) for value in objects)
                 )
+                self.parameter_table.cellWidget(row, 1).currentTextChanged.connect(self._refresh_gap_panel)
+            self._refresh_gap_panel()
         for target in definition.targets:
             row = self.target_table.rowCount()
             self.target_table.append_row(
@@ -430,6 +463,10 @@ class TaskDefinitionEditor(QWidget):
             workspace=root,
             template_key=template_key,
             parameters=tuple(parameters_by_operation[1]),
+            die_gap_mm=(
+                self._number(self.die_gap_mm.text(), "合模间距")
+                if any(p["name"] == "top_die_speed" for p in parameters_by_operation[1]) else None
+            ),
             targets=tuple(targets),
         )
 

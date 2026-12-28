@@ -676,9 +676,14 @@ Start, Stop and Resume Simulation（停止与继续）、Trouble Shooting Simula
 
 两种接触参数各自同步写入 j=2、3。上下模共用初温，成形过程温度由传热求解决定。
 原始文件的 800 °C 模温仅供基准复算，超出 DOE 窗口。保留 REFTMP、USRSUB、材料表和网格。
-生成样本前校验 USRSUB 1 1、UENAME 1 4 第三项 avergs_、上模零初始行程及 MDSOBJ 合模条件。
-PDIE=2，DSMAX=0.02 mm，NSTEP=1000。终态按 MDSOBJ 2 3 3 2 检查两参考点 Z 向
-间距 2 mm 和上模正向行程 17.59426 mm，两项绝对容差均为 0.001 mm。
+生成 KEY 时校验 USRSUB 1 1、UENAME 1 4 第三项 avergs_、上模零初始行程及 MDSOBJ 合模条件。
+固定工艺参数 `die_gap_mm` 为上下模参考点 Z 向终止间距，全批默认 0.8 mm，不占样本列。
+按初态 KEY 中 REFPOS 3 和 REFPOS 2 的 Z 坐标核对标准模具初始参考点间距 19.59426 mm，
+三角面最小轴向净距比参考点间距小约 0.27524 mm，故输入范围为 [0.276, 19.59426) mm。
+该范围仅约束标准模具的几何关系。
+PDIE=2，DSMAX=0.02 mm，NSTEP=1000。默认写入 `MDSOBJ 2 3 3 0.8`。
+验收时核对 MDSOBJ 与任务设置，并检查实际参考点间距和上模正向行程（19.59426 mm 减去设定间距，
+默认 18.79426 mm），两项绝对容差均为 0.001 mm。
 TC18 达到间距限制时，本轮日志可仅出现 Simulation Module Indicates End of Simulation，
 无需同时出现 NORMAL STOP。迭代表头 ERROR NORM 和重划分指标 RELATIVE INTERFERENCE ERROR
 不作为故障。独立求解须确认本轮 DB 更新。缺少 MSG 或 32 位文本不单独判失败，快照仍检查实际引擎身份。

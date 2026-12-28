@@ -12,6 +12,7 @@ from typing import Any, Dict, Mapping, Sequence
 
 from mobo.common.paths import AUTO_MULTI_DIR, AUTO_SINGLE_DIR, KEY_FILE_DIR, task_dir
 from mobo.common.logging import logger
+from mobo.common.tc18_control import DEFAULT_DIE_GAP_MM, task_die_gap
 from mobo.extraction import registry as extraction_registry
 
 from .config import DeformConfig
@@ -293,6 +294,13 @@ class SingleOperationTaskDefinition:
     template_key: str
     parameters: tuple[dict[str, Any], ...]
     targets: tuple[TargetDefinition, ...]
+    die_gap_mm: float | None = None
+
+    def __post_init__(self) -> None:
+        tc18 = any(p.get("name") == "top_die_speed" for p in self.parameters)
+        if any(p.get("name") == "die_gap_mm" for p in self.parameters):
+            raise ValueError("合模间距为固定参数，不能加入样本列")
+        object.__setattr__(self, "die_gap_mm", task_die_gap(tc18, self.die_gap_mm))
 
     def validate(self) -> None:
         template = Path(self.template_key)
@@ -336,10 +344,16 @@ class SingleOperationTaskDefinition:
         suffix = ""
         state_dir = task_dir(self.task_id)
         result_dir = root / "results"
+        # 变更固定间距时隔离求解检查点及增量数据，样本路径和列序不变。
+        if self.die_gap_mm is not None:
+            state_dir = state_dir / f"gap_{self.die_gap_mm}"
         if sample_start != 0 or sample_end is not None:
             suffix = f"_{sample_start}_{sample_end if sample_end is not None else 'end'}"
+            state_dir = state_dir / "ranges"
+        if suffix or self.die_gap_mm is not None:
             workspace_id = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:16]
-            state_dir = state_dir / "ranges" / workspace_id
+            state_dir = state_dir / workspace_id
+        if suffix:
             result_dir = result_dir / f"range{suffix}"
         return ForgingTask(
             sample_file=str(sample_file), template_key=self.template_key,
@@ -363,6 +377,7 @@ class SingleOperationTaskDefinition:
             incremental_state_file=str(state_dir / f"incremental_dataset{suffix}.json"),
             incremental_output_file=str(result_dir / f"{self.task_id}_incremental_result{suffix}.txt"),
             sample_start=sample_start, sample_end=sample_end,
+            die_gap_mm=self.die_gap_mm,
         )
 
     def prepare_keys(
@@ -551,6 +566,7 @@ TC18_LANDING_GEAR_SINGLE_TASK_1 = SingleOperationTaskDefinition(
     name="TC18起落架支柱单工步模锻（上下模同初温）",
     workspace=AUTO_SINGLE_DIR / "tc18_landing_gear_shared_die_v1",
     template_key=str(KEY_FILE_DIR / "tc18_moduan_zhou" / "tc18-key.KEY"),
+    die_gap_mm=DEFAULT_DIE_GAP_MM,
     parameters=(
         {"name": "workpiece_temperature", "object": "workpiece", "range": [875.0, 965.0]},
         {"name": "die_temperature", "object": "both_dies", "range": [300.0, 700.0]},

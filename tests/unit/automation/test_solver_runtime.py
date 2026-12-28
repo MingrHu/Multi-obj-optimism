@@ -154,15 +154,15 @@ def test_tc18_distance_stop_after_remeshing(package, tmp_path, monkeypatch, fail
     work = tmp_path / "work"
     db = work / "trial.DB"
     checked = []
-    monkeypatch.setattr(solver, "validate_tc18_db", checked.append)
+    monkeypatch.setattr(solver, "validate_tc18_db", lambda path, *, die_gap_mm: checked.append((path, die_gap_mm)))
 
     def launch(args, **kwargs):
         kwargs["stdout"].write((
             "Running 32bit simulation\nNUMBER  ERROR NORM  ERROR NORM\n"
             "PROGRAM STOPPED FOR REMESHING!\nTHE RELATIVE INTERFERENCE ERROR 0.7071144\n"
-            "Running 32bit simulation\nUPDATED TIME/STROKE = 0.801196 17.594260\n"
-            "PROGRAM STOPPED!\nTHE DISTANCE BETWEEN TWO OBJECTS ( 2 3): 2.0 "
-            "HAS REACHED THE SPECIFIED LIMIT 2.0\n"
+            "Running 32bit simulation\nUPDATED TIME/STROKE = 0.801196 18.794260\n"
+            "PROGRAM STOPPED!\nTHE DISTANCE BETWEEN TWO OBJECTS ( 2 3): 0.8 "
+            "HAS REACHED THE SPECIFIED LIMIT 0.8\n"
             f"{failure}\n*** INFO: Simulation Module Indicates End of Simulation\n"
         ).encode())
         db.write_bytes(b"updated")
@@ -178,4 +178,4 @@ def test_tc18_distance_stop_after_remeshing(package, tmp_path, monkeypatch, fail
             assert not checked
         else:
             solver.solve_db_sync(str(db), tc18=True)
-            assert checked == [str(db)]
+            assert checked == [(str(db), 0.8)]

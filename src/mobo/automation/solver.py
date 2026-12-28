@@ -31,6 +31,7 @@ from typing import Any, BinaryIO, Callable, Iterator, List, Sequence
 from mobo.common.logging import logger
 from mobo.common.paths import LOGS_DIR
 from mobo.common.ring_control import TRAPEZOID_STROKE
+from mobo.common.tc18_control import DEFAULT_DIE_GAP_MM, task_die_gap
 from mobo.extraction.tc18 import terminal_metrics
 
 from .execution_control import (BatchStopped, batch_scope, check_stopped, current_control, process_alive)
@@ -332,12 +333,12 @@ def tc18_controller(work_dir: str) -> str:
     return str(Path(controller).resolve())
 
 
-def validate_tc18_db(db_path: str) -> None:
+def validate_tc18_db(db_path: str, *, die_gap_mm: float = DEFAULT_DIE_GAP_MM) -> None:
     """求解和续跑均以 DB 最新结果集重新核验，避免误收保护停止的样本。"""
     with tempfile.TemporaryDirectory(prefix="mobo_tc18_") as directory:
         key = Path(directory) / "terminal.KEY"
         db_to_key(db_path, str(key))
-        terminal_metrics(key.read_text(encoding="utf-8").splitlines())
+        terminal_metrics(key.read_text(encoding="utf-8").splitlines(), expected_gap_mm=die_gap_mm)
 
 
 class SolveFailure(RuntimeError):
@@ -349,12 +350,14 @@ class BatchIssues(RuntimeError):
 
 
 def solve_db_sync(db_path: str, *, required_stroke: tuple[str, int, float] | None = None,
-                  tc18: bool = False, validate: bool = True) -> None:
+                  tc18: bool = False, validate: bool = True,
+                  die_gap_mm: float | None = None) -> None:
     """同一数据库仅允许一个求解器，取消仅作用于登记的进程树。"""
+    gap = task_die_gap(tc18, die_gap_mm)
     with _interprocess_lock(db_path + ".run.lock", blocking=False):
         _solve_db_sync_unlocked(db_path, required_stroke=required_stroke, tc18=tc18)
         if validate:
-            _validate_result(db_path, tc18, required_stroke)
+            _validate_result(db_path, gap, required_stroke)
 
 
 _FATAL_LOG = re.compile(
@@ -460,9 +463,9 @@ def _solve_db_sync_unlocked(db_path: str, *, required_stroke=None, tc18: bool = 
             raise RuntimeError(f"求解未更新 DB：{db_path}")
 
 
-def _validate_result(db_path, tc18, required_stroke):
-    if tc18:
-        validate_tc18_db(db_path)
+def _validate_result(db_path, die_gap_mm, required_stroke):
+    if die_gap_mm is not None:
+        validate_tc18_db(db_path, die_gap_mm=die_gap_mm)
     if required_stroke is not None:
         validate_db_stroke(db_path, required_stroke)
 
@@ -561,7 +564,7 @@ class DeformSolver:
     def __init__(self, max_parallel: int = 12,process_info_file:str = "",
                  on_completed: Callable[[str], list[str] | None] | None = None,
                  required_stroke: tuple[str, int, float] | None = None,
-                 tc18: bool = False) -> None:
+                 tc18: bool = False, die_gap_mm: float | None = None) -> None:
         """
         :param max_parallel: 最大并行求解进程数
         :param process_info_file: 求解过程信息记录文件位置
@@ -574,6 +577,7 @@ class DeformSolver:
         self.on_completed = on_completed
         self.required_stroke = required_stroke
         self.tc18 = tc18
+        self.die_gap_mm = task_die_gap(tc18, die_gap_mm)
         self._running = 0
         self._lock = threading.Lock()
 
@@ -625,6 +629,9 @@ class DeformSolver:
         """
         prev = self._load_progress()
         prev_items = {it["db_path"]: it for it in prev.get("db_files", [])}
+        if (self.tc18 and prev_items.keys() & set(db_paths)
+                and prev.get("die_gap_mm") != self.die_gap_mm):
+            raise ValueError("TC18 续跑合模间距不一致，请选择新的工作区")
         now = time.strftime("%Y-%m-%d %H:%M:%S")
 
         db_files = []
@@ -641,6 +648,7 @@ class DeformSolver:
                 "finished_at": old.get("finished_at", ""),
             })
         progress = {
+            **({"die_gap_mm": self.die_gap_mm} if self.tc18 else {}),
             "total": len(db_files),
             "completed": sum(1 for it in db_files if it["done"]),
             "created_at": prev.get("created_at") or now,
@@ -739,7 +747,7 @@ class DeformSolver:
             self._mark_started(path)
             try:
                 if self.tc18:
-                    solve_db_sync(path, tc18=True, validate=False)
+                    solve_db_sync(path, tc18=True, validate=False, die_gap_mm=self.die_gap_mm)
                 else:
                     solve_db_sync(path)
             except BatchStopped:
@@ -813,7 +821,7 @@ class DeformSolver:
             check_stopped()
             self.update_case(path, validation="running", validation_error="")
             try:
-                _validate_result(path, self.tc18, self.required_stroke)
+                _validate_result(path, self.die_gap_mm, self.required_stroke)
             except BatchStopped:
                 raise
             except Exception as exc:

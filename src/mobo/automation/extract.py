@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, List, Sequence
 
 from mobo.common.logging import logger
-from mobo.extraction.tc18 import TARGETS as TC18_TARGETS, terminal_metrics
+from mobo.extraction.tc18 import TARGETS as TC18_TARGETS, terminal_metrics, validate_terminal
 from .config import DeformConfig
 from .dataset_format import format_dataset_row
 from .execution_control import BatchStopped
@@ -118,6 +118,7 @@ def _extract_values(
     step_dir: str,
     target_table: List[List[Any]],
     in_progress: Sequence[bool],
+    die_gap_mm: float | None = None,
 ) -> List[str]:
     """终态目标读取最新帧；全过程目标读取 DB 实际保存的全部帧。"""
     target_names, object_names, select_components = target_table
@@ -125,7 +126,9 @@ def _extract_values(
     terminal_frames = read_key_frames([terminal_key])
     metrics = {}
     if TC18_TARGETS.keys() & set(target_names):
-        metrics = terminal_metrics(terminal_frames[-1])
+        metrics = terminal_metrics(terminal_frames[-1], expected_gap_mm=die_gap_mm)
+    elif die_gap_mm is not None:
+        validate_terminal(terminal_frames[-1], expected_gap_mm=die_gap_mm)
     saved_keys: List[str] = []
     saved_frames: List[List[str]] = []
     if any(in_progress):
@@ -169,6 +172,7 @@ def extract_dataset(
     result_dir: str,
     *, sample_indices: Sequence[int] | None = None,
     required_stroke: tuple[str, int, float] | None = None,
+    die_gap_mm: float | None = None,
 ) -> str:
     """从一批 DB 文件提取目标值，汇总为数据集 txt 文件。
 
@@ -199,7 +203,8 @@ def extract_dataset(
                     validate_db_stroke(db_file, required_stroke)
                 try:
                     row = extract_dataset_row(db_file, sample_index, key_export_dir,
-                                              param_table[i + 2], target_table, in_progress)
+                                              param_table[i + 2], target_table, in_progress,
+                                              die_gap_mm)
                     stream.write("\t".join(format_dataset_row(row)) + "\n")
                 except BatchStopped:
                     raise
@@ -216,11 +221,12 @@ def extract_dataset_row(
     parameters: Sequence[Any],
     target_table: List[List[Any]],
     in_progress: Sequence[bool],
+    die_gap_mm: float | None = None,
 ) -> List[Any]:
     """从一个已完成 DB 导出 KEY 并生成一行数据，供增量批处理调用。"""
     step_dir = os.path.join(key_export_dir, str(sample_index))
     row: List[Any] = list(parameters)
-    row.extend(_extract_values(db_file, step_dir, target_table, in_progress))
+    row.extend(_extract_values(db_file, step_dir, target_table, in_progress, die_gap_mm))
     return row
 
 

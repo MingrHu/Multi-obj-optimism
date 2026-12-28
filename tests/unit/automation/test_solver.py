@@ -551,7 +551,8 @@ def test_mixed_batch_only_retries_proven_failure(tmp_path, monkeypatch):
         if path == "unknown":
             raise RuntimeError("missing log")
 
-    def validate(path):
+    def validate(path, *, die_gap_mm):
+        assert die_gap_mm == 0.8
         if path == "invalid":
             raise ValueError("wrong stroke")
 

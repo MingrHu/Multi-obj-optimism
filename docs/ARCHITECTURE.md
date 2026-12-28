@@ -54,6 +54,7 @@ DOE 聚合服务。路由层位于 `api.handler`，实际处理层位于 `api.se
 | 子包 | 模块 | 职责 |
 |---|---|---|
 | `common` | `paths.py` | 集中式路径解析（包括 `DOE_TASKS_DIR/AUTO_SINGLE_DIR/AUTO_MULTI_DIR/AUTOMATION_TEMPLATES_DIR`）+ 环境变量覆盖 |
+| `common` | `tc18_control.py` | TC18 固定合模间距、初始参考点间距及标准模具几何边界 |
 | `common` | `ring_control.py` | GH4169单梯形面积、严格停止阈值及历史输入兼容常量 |
 | `common` | `logging.py` | `GlobalLogger` 单例；显式 stdout 重定向 |
 | `common` | `task_store.py` | 任务状态持久化（默认 `data/tasks/<id>/state.json`，支持命名状态文件），三流程共用；`history` 完整记录阶段转移（只追加不覆盖），`resolve_req` 三路解析续跑参数（记录 > 传入 > 报错） |

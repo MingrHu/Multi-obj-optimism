@@ -15,6 +15,7 @@ from typing import Any, Callable, List, Optional, Sequence, Tuple
 
 from mobo.common.logging import logger
 from mobo.common.ring_control import STOP_STROKE
+from mobo.common.tc18_control import task_die_gap
 from .dataset_format import format_dataset_row
 from .extract import extract_dataset, extract_dataset_row
 from .incremental import IncrementalDataset
@@ -101,6 +102,7 @@ class ForgingTask:
         incremental_output_file: str = "",
         sample_start: int = 0,
         sample_end: int | None = None,
+        die_gap_mm: float | None = None,
     ) -> None:
         self.sample_file = sample_file
         self.template_key = template_key
@@ -109,6 +111,7 @@ class ForgingTask:
         self.result_key_dir = result_key_dir
         self.result_txt_dir = result_txt_dir
         self.param_table = param_table
+        self.die_gap_mm = task_die_gap(bool(param_table) and "top_die_speed" in param_table[0], die_gap_mm)
         self.target_table = target_table
         self.in_progress = in_progress
         self.dry_run = dry_run
@@ -194,7 +197,7 @@ class ForgingTask:
                 return
             self.key_files = generate_key_files(
                 self.template_key, self.param_table, self.temp_key_dir,
-                sample_indices=self.sample_indices,
+                sample_indices=self.sample_indices, die_gap_mm=self.die_gap_mm,
             )
 
         thread = self._run_async("生成 KEY 文件", work)
@@ -243,7 +246,7 @@ class ForgingTask:
         def work() -> None:
             if self.dry_run:
                 return
-            tc18 = "top_die_speed" in self.param_table[0]
+            tc18 = self.die_gap_mm is not None
             if tc18:
                 tc18_controller(os.path.dirname(self.db_files[0]))
             key_to_db_batch(key_paths, db_paths)
@@ -264,7 +267,7 @@ class ForgingTask:
                     row = extract_dataset_row(
                         db_path, sample_index, self.result_key_dir,
                         self.param_table[local_index + 2], self.target_table,
-                        self.in_progress,
+                        self.in_progress, self.die_gap_mm,
                     )
                     incremental_dataset.commit(sample_index, row)
                     return format_dataset_row(row)
@@ -277,7 +280,7 @@ class ForgingTask:
                 if "pressure_roll_profile_peak_speed" in self.param_table[0] else {}
             )
             if tc18:
-                stroke_options = {"tc18": True}
+                stroke_options = {"tc18": True, "die_gap_mm": self.die_gap_mm}
             solver = DeformSolver(
                 max_parallel=self.max_parallel, process_info_file=self.process_info_file,
                 on_completed=on_completed if self.incremental else None, **stroke_options,
@@ -313,7 +316,7 @@ class ForgingTask:
             try:
                 row = format_dataset_row(extract_dataset_row(
                     path, index, self.result_key_dir, self.param_table[i + 2],
-                    self.target_table, self.in_progress,
+                    self.target_table, self.in_progress, self.die_gap_mm,
                 ))
             except BatchStopped:
                 raise
@@ -353,7 +356,7 @@ class ForgingTask:
                 self.target_table,
                 self.in_progress,
                 self.result_txt_dir,
-                sample_indices=self.sample_indices or None,
+                sample_indices=self.sample_indices or None, die_gap_mm=self.die_gap_mm,
                 required_stroke=(
                     ("3", 1, STOP_STROKE) if "pressure_roll_profile_peak_speed" in self.param_table[0]
                     else None
