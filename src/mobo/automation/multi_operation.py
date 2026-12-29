@@ -745,7 +745,7 @@ class MultiOperationTask:
         if op_state.get("solve") == "completed" and not os.path.isfile(db_path):
             raise RuntimeError("已完成求解的 DB 缺失，请检查工作区")
         if not self.dry_run and op_state.get("solve") != "completed":
-            recover_interrupted_db(db_path)
+            recover_interrupted_db(db_path, retry_failed=op_state.get("solve") == "failed")
         phase = op_state.get("phase", "pending")
         if (
             phase in {"pending", "preparing"}

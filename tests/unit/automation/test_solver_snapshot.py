@@ -54,6 +54,31 @@ def test_cached_snapshot_survives_public_changes(instance):
             pytest.fail()
 
 
+def test_reuse_after_abrupt_exit(instance, monkeypatch):
+    native, engine, expected, config = instance
+    directory = snapshot.build_snapshot(native, engine, expected)
+    target = directory / "DEFORM_NLM_CONF"
+    with runtime.stage_runtime(directory, expected, config):
+        transient = target.read_bytes()
+    target.write_bytes(transient)
+    assert snapshot.build_snapshot(native, engine, expected) == directory
+    if os.name == "nt":
+        monkeypatch.setattr(runtime, "_engine_processes", lambda _: [(42, directory / "DEF_SIM.EXE")])
+        with pytest.raises(BlockingIOError):
+            with runtime.stage_runtime(directory, expected, config):
+                pytest.fail()
+        assert target.read_bytes() == transient
+    monkeypatch.setattr(runtime, "_engine_processes", lambda _: [])
+    with runtime.stage_runtime(directory, expected, config):
+        assert target.read_bytes() == transient
+    assert not list(directory.parent.rglob("DEFORM_NLM_CONF"))
+    target.write_bytes(b"foreign config")
+    with pytest.raises(ValueError, match="已保留"):
+        with runtime.stage_runtime(directory, expected, config):
+            pytest.fail()
+    assert target.read_bytes() == b"foreign config"
+
+
 def test_reject_wrong_engine(instance):
     native, engine, expected, _ = instance
     engine.write_bytes(b"different")

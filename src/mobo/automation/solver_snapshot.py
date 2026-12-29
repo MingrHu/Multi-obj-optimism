@@ -96,8 +96,6 @@ def build_snapshot(native: Path, engine: Path, engine_hash: str) -> Path:
             with _interprocess_lock(str(dest / "batch.lock"), blocking=False):
                 try:
                     validate_snapshot(dest / "3D")
-                    if any((p / "DEFORM_NLM_CONF").exists() for p in (dest, dest / "3D", dest / "Configuration")):
-                        raise ValueError("运行配置残留")
                 except (ValueError, FileNotFoundError) as exc:
                     raise ValueError(f"请先将损坏的快照移出缓存目录再重新导入：{dest}") from exc
         else:
@@ -133,7 +131,7 @@ def locked_engine(path, expected):
 
 
 def _engine_processes(controller_pid):
-    """Read image paths only for solver descendants of this batch controller."""
+    """传入 None 时检查异常退出后仍在运行的快照进程。"""
     import ctypes as c
     from ctypes import wintypes as w
 
@@ -160,7 +158,9 @@ def _engine_processes(controller_pid):
         more = api.Process32FirstW(snapshot, c.byref(row))
         while more:
             parents[row.pid] = row.parent
-            if row.name.upper() in {"DEF_SIM.EXE", "DEF_SIM_64.EXE"}:
+            if row.name.upper() in {"DEF_SIM.EXE", "DEF_SIM_64.EXE"} or (
+                controller_pid is None and row.name.upper() in {"DEF_ARM.COM", "DEF_PRE_64.EXE"}
+            ):
                 engines.append(row.pid)
             more = api.Process32NextW(snapshot, c.byref(row))
     finally:
@@ -171,7 +171,7 @@ def _engine_processes(controller_pid):
         while parent and parent != controller_pid and parent not in seen:
             seen.add(parent)
             parent = parents.get(parent)
-        if parent != controller_pid:
+        if controller_pid is not None and parent != controller_pid:
             continue
         handle = api.OpenProcess(0x1000, False, pid)
         if handle:

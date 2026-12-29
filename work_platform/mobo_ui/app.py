@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import sys
 import weakref
@@ -1063,6 +1064,7 @@ class AutomationPage(QWidget, AsyncMixin):
         grid.addWidget(QLabel("工作区"), 3, 0)
         grid.addWidget(self.workspace_path, 3, 1, 1, 3)
         self.solver_path = PathPicker("留空使用原环境，或选择 TC18 独立包根目录 / 3D", directory=True)
+        self.workspace_path.changed.connect(self._restore_workspace_solver)
         self.check_solver = QPushButton("检查环境")
         self.check_solver.clicked.connect(self._check_solver)
         grid.addWidget(QLabel("求解器目录"), 4, 0)
@@ -1078,7 +1080,7 @@ class AutomationPage(QWidget, AsyncMixin):
             "导入求解器：选择 TC18 的 32 位 DEF_SIM.EXE，从本机 V11 建立缓存快照。若未自动找到配套程序，请选择 DEFORM 安装目录或其 v11.0/3D 子目录。每批锁定引擎，同一快照同时只运行一个批次。\n便携模式："
             "请完整复制独立包中的程序、运行库和清单文件。旧包需随桌面端一起更新。"
             "自动查找本机 DEFORM 许可配置。找不到时点击“检查环境”手动选择。需可用的 3D 许可。\n\n"
-            "按模板在本机记忆路径。首次使用请选新工作区。指定目录后校验失败将停止，"
+            "续跑优先恢复该工作区上次验证通过的目录。首次使用请选新工作区。指定目录后校验失败将停止，"
             "不会回退到系统引擎。多工步共用一个引擎，请核实材料子程序适用性。"
         ), 4, 3)
         setup_layout.addLayout(grid)
@@ -1247,6 +1249,17 @@ class AutomationPage(QWidget, AsyncMixin):
     def _solver_key(self):
         return "solver/" + self.task_editor.task_id.text().strip()
 
+    @staticmethod
+    def _workspace_solver_key(workspace):
+        path = os.path.normcase(os.path.abspath(workspace))
+        return "workspaceSolver/" + hashlib.sha256(os.fsencode(path)).hexdigest()
+
+    def _restore_workspace_solver(self, workspace):
+        if workspace and (Path(workspace) / ".forge-tc18-x86").is_file():
+            saved = QSettings().value(self._workspace_solver_key(workspace), "")
+            if saved:
+                self.solver_path.setText(saved)
+
     def _import_solver(self):
         from mobo.automation.solver import TC18_ENGINE_SHA256
         from mobo.automation.solver_runtime import native_directory, resolve_native_directory
@@ -1398,7 +1411,6 @@ class AutomationPage(QWidget, AsyncMixin):
         if definition is None:
             return
         self.task_editor.load_definition(definition)
-        self.solver_path.setText(QSettings().value(self._solver_key(), ""))
         if self.multi:
             sample_dir = definition.sample_dir
             workspace = (
@@ -1411,6 +1423,8 @@ class AutomationPage(QWidget, AsyncMixin):
             sample_dir = definition.workspace / "samples"
             workspace = definition.workspace
         self.workspace_path.setText(str(workspace))
+        self.solver_path.setText(QSettings().value(self._solver_key(), ""))
+        self._restore_workspace_solver(str(workspace))
         existing = sorted(
             [*Path(sample_dir).glob("*.txt"), *Path(sample_dir).glob("*.tsv")],
             key=lambda p: p.stat().st_mtime, reverse=True,
@@ -1629,8 +1643,7 @@ class AutomationPage(QWidget, AsyncMixin):
         selected = self.solver_path.text()
         fallback = QSettings().value("solverLicense/config", "")
         dry = self.dry_run.isChecked()
-        if not dry:
-            QSettings().setValue(self._solver_key(), selected)
+        template_key = self._solver_key()
         parallel = self.parallel.value()
         incremental = self.incremental.isChecked()
         checkpoints = self.keep_checkpoints.isChecked()
@@ -1678,6 +1691,11 @@ class AutomationPage(QWidget, AsyncMixin):
 
         def action():
             with runtime_scope(control, selected, workspace, dry, fallback):
+                if not dry:
+                    settings = QSettings()
+                    settings.setValue(template_key, selected)
+                    if selected:
+                        settings.setValue(self._workspace_solver_key(workspace), os.path.abspath(selected))
                 return execute()
 
         self.run_async(action, self._run_done, self._operation_failed)

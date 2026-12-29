@@ -522,6 +522,11 @@ def test_multi_resubmits_only_explicit_failure(stage, tmp_path, monkeypatch):
     task = MultiOperationTask("retry", str(samples), ops, str(tmp_path / "runs"),
                               keep_checkpoints=False)
     task.state["samples"]["0"]["operations"]["2"]["status"] = "completed"
+    from mobo.automation import solver
+    monkeypatch.setattr(solver, "query_db_steps", lambda path: [-1, 13] if Path(path).read_bytes() == b"db" else [-14])
+    def restart(path):
+        Path(path).with_suffix(".DB").write_bytes(b"restart")
+    monkeypatch.setattr(solver, "run_key_actions", restart)
     monkeypatch.setattr(multi_operation_module, "key_to_db", lambda key, db: Path(db).write_bytes(b"db"))
     calls = []
 
@@ -530,6 +535,7 @@ def test_multi_resubmits_only_explicit_failure(stage, tmp_path, monkeypatch):
         if stage == "unknown":
             raise RuntimeError("no completion evidence")
         if stage == "crash":
+            assert Path(db).read_bytes() == (b"db" if len(calls) == 1 else b"restart")
             raise SolveFailure("FATAL ERROR")
 
     def export(db, key, step):

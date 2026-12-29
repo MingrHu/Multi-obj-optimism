@@ -265,8 +265,13 @@ def run_key_actions(key_path: str) -> None:
     _run_pre_with_commands(commands)
 
 
-def recover_interrupted_db(db_path: str) -> bool:
+def recover_interrupted_db(db_path: str, *, retry_failed: bool = False) -> bool:
     """在副本中恢复最新已保存步；失败时归档原件，由调用方从 KEY 重建。"""
+    with _interprocess_lock(str(db_path) + ".run.lock", blocking=False):
+        return _recover_db_locked(db_path, retry_failed)
+
+
+def _recover_db_locked(db_path, retry_failed):
     directory = Path(db_path).resolve().parent
     raw = directory / "FOR003"
     marker = directory / ".mobo_interrupted"
@@ -275,27 +280,42 @@ def recover_interrupted_db(db_path: str) -> bool:
         match = re.search(r"processID\s*=\s*(\d+)", status.read_text(errors="ignore"))
         if match and process_alive(int(match.group(1))):
             raise RuntimeError(f"DEFORM 仍在使用数据库，不能恢复: {db_path}")
-    if not raw.exists() and not marker.exists() and not (directory / "FOR003.LOCK").exists():
+    interrupted = raw.exists() or marker.exists() or (directory / "FOR003.LOCK").exists()
+    if not interrupted and not (retry_failed and Path(db_path).is_file()):
         return Path(db_path).is_file()
+    return _restore_db(directory, raw, db_path, marker, status)
+
+
+def _restart_copy(source: Path, candidate: Path):
+    shutil.copy2(source, candidate)
+    steps = query_db_steps(str(candidate))
+    latest = max(map(abs, steps))
+    if latest and -latest in steps:
+        return
+    action = candidate.with_suffix(".KEY")
+    action.write_text(f"DBREAD 0\n{candidate}\nGENDB 1 1 0\n{candidate}\n", encoding="utf-8")
+    run_key_actions(str(action))
+    restored = query_db_steps(str(candidate))
+    if not any(step < 0 and abs(step) >= latest for step in restored):
+        raise RuntimeError("最新保存步未生成可续算的负步号")
+
+
+def _restore_db(directory, raw, db_path, marker, status):
     check_stopped()
-    source = raw if raw.exists() else Path(db_path)
     recovered = False
     with tempfile.TemporaryDirectory(prefix="deform_recovery_", dir=directory) as scratch:
         candidate = Path(scratch) / "restart.DB"
-        try:
-            shutil.copy2(source, candidate)
-            steps = query_db_steps(str(candidate))
-            action = Path(scratch) / "restart.KEY"
-            action.write_text(f"DBREAD 0\n{candidate}\nGENDB 1 1 0\n{candidate}\n", encoding="utf-8")
-            run_key_actions(str(action))
-            restored = query_db_steps(str(candidate))
-            if not any(step < 0 and abs(step) >= max(map(abs, steps)) for step in restored):
-                raise RuntimeError("最新保存步未生成可续算的负步号")
-            recovered = True
-        except BatchStopped:
-            raise
-        except Exception as exc:
-            logger.warning(f"中断数据库恢复失败，将保留原件并从 KEY 重建: {exc}")
+        for source in (raw, Path(db_path)):
+            if not source.is_file():
+                continue
+            try:
+                _restart_copy(source, candidate)
+                recovered = True
+                break
+            except BatchStopped:
+                raise
+            except Exception as exc:
+                logger.warning(f"无法恢复 {source}，将保留原件: {exc}")
         check_stopped()
         archive = directory / "recovery" / str(time.time_ns())
         archive.mkdir(parents=True)
@@ -303,7 +323,7 @@ def recover_interrupted_db(db_path: str) -> bool:
             if old.exists():
                 shutil.move(str(old), str(archive / old.name))
         if recovered:
-            shutil.copy2(candidate, db_path)
+            candidate.replace(db_path)
             logger.info(f"已恢复最新保存步: {db_path}; 原件归档至 {archive}")
     return recovered
 
@@ -413,8 +433,10 @@ def _solve_db_sync_unlocked(db_path: str, *, required_stroke=None, tc18: bool = 
         controller = DEF_ARM_CTL
     stem = os.path.splitext(os.path.basename(db_path))[0]
     check_stopped()
-    if any(os.path.exists(os.path.join(work_dir, name)) for name in ("FOR003", "FOR003.LOCK", ".mobo_interrupted", "DEFORM_RUNNING_JOB_STATUS.TXT")):
-        if not recover_interrupted_db(db_path):
+    if any((Path(work_dir) / name).exists() for name in (
+        "FOR003", "FOR003.LOCK", ".mobo_interrupted", "DEFORM_RUNNING_JOB_STATUS.TXT"
+    )):
+        if not _recover_db_locked(db_path, False):
             raise RuntimeError("中断数据库无法恢复，请从原始 KEY 重新生成 DB")
     log = Path(work_dir) / (stem + ".LOG")
     message = Path(work_dir) / (stem + ".MSG")

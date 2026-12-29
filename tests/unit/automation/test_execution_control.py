@@ -69,6 +69,23 @@ def test_recover_latest_step_on_copy_and_archive_original(monkeypatch, tmp_path)
     assert next((tmp_path/'recovery').glob('*/result.DB')).read_bytes() == b'older db'
 
 
+def test_bad_raw_falls_back_to_restartable_db(monkeypatch, tmp_path):
+    (tmp_path / "FOR003").write_bytes(b"bad")
+    db = tmp_path / "result.DB"
+    db.write_bytes(b"saved")
+
+    def steps(path):
+        if Path(path).read_bytes() == b"bad":
+            raise RuntimeError("bad raw")
+        return [-42, 41]
+
+    monkeypatch.setattr(solver, "query_db_steps", steps)
+    monkeypatch.setattr(solver, "run_key_actions", lambda _: pytest.fail("already restartable"))
+    assert solver.recover_interrupted_db(str(db), retry_failed=True)
+    assert db.read_bytes() == b"saved"
+    assert next((tmp_path / "recovery").glob("*/FOR003")).read_bytes() == b"bad"
+
+
 def test_bad_recovery_preserves_original_and_allows_key_rebuild(monkeypatch, tmp_path):
     (tmp_path/'FOR003').write_bytes(b'damaged')
     db = tmp_path/'result.DB'

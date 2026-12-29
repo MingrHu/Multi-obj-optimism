@@ -1325,6 +1325,24 @@ def test_task_editor_rejects_unknown_parameter_type(monkeypatch, tmp_path):
     app.processEvents()
 
 
+@pytest.mark.parametrize("multi", [False, True])
+def test_workspace_restores_solver_after_reopen(monkeypatch, tmp_path, multi):
+    pytest.importorskip("PySide6")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    module = importlib.import_module("work_platform.mobo_ui.app")
+    app = QApplication.instance() or QApplication([])
+    page = module.AutomationPage(module.QThreadPool.globalInstance(), multi=multi)
+    settings = module.QSettings(str(tmp_path / "settings.ini"), module.QSettings.IniFormat)
+    monkeypatch.setattr(module, "QSettings", lambda: settings)
+    (tmp_path / ".forge-tc18-x86").touch()
+    settings.setValue(page._workspace_solver_key(str(tmp_path)), "previous/3D")
+    page.workspace_path.setText(str(tmp_path))
+    assert page.solver_path.text() == "previous/3D"
+    app.processEvents()
+
+
 def test_automation_page_reports_invalid_task_definition_without_starting(monkeypatch):
     pytest.importorskip("PySide6")
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")

@@ -4,6 +4,7 @@
 """
 
 import threading
+from pathlib import Path
 
 
 from mobo.automation import pipeline
@@ -32,6 +33,28 @@ def _make_task(tmp_path):
         in_progress=[False],
         dry_run=True,
     )
+
+
+def test_failed_db_restarts_without_rebuilding_completed_or_review_cases(tmp_path, monkeypatch):
+    from mobo.automation import solver
+
+    task = _make_task(tmp_path)
+    task.dry_run = False
+    task.process_info_file = str(tmp_path / "progress.json")
+    task.key_files = [str(tmp_path / f"case{i}.KEY") for i in range(3)]
+    task.prepare_db_files()
+    runner = solver.DeformSolver(process_info_file=task.process_info_file)
+    runner._init_progress(task.db_files)
+    for path, status in zip(task.db_files, ("failed", "completed", "review"), strict=True):
+        Path(path).write_bytes(b"original")
+        runner.update_case(path, solve=status, done=status == "completed")
+    monkeypatch.setattr(solver, "query_db_steps", lambda path: [-1, 20] if Path(path).read_bytes() == b"original" else [-21])
+    def restart(path):
+        Path(path).with_suffix(".DB").write_bytes(b"restart")
+    monkeypatch.setattr(solver, "run_key_actions", restart)
+    assert task.prepare_db_files() == []
+    assert runner.pending_db_files(task.db_files) == task.db_files[:1]
+    assert [Path(p).read_bytes() for p in task.db_files] == [b"restart", b"original", b"original"]
 
 
 def test_status_enum_values():

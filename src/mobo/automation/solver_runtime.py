@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 
-from .solver_snapshot import locked_engine, validate_snapshot
+from .solver_snapshot import _engine_processes, _linked, locked_engine, validate_snapshot
 
 
 # Only the tested V11 build is accepted. No executables are distributed here.
@@ -104,6 +104,31 @@ def _license_settings(config: Path) -> list[bytes]:
     return settings
 
 
+def _stage_config(stack, directory: Path, content: bytes):
+    """仅接管与本批配置逐字节一致的临时文件，先检查全部位置。"""
+    root = directory.parent
+    targets = [folder / "DEFORM_NLM_CONF" for folder in (root, directory, root / "Configuration")]
+    existing = set()
+    for target in targets:
+        if _linked(target.parent) or target.is_symlink():
+            raise ValueError(f"运行配置不能使用链接：{target}")
+        if target.exists():
+            if _linked(target) or not target.is_file() or target.read_bytes() != content:
+                raise ValueError(f"运行目录已有不同的许可配置，已保留原件，请检查 {target}")
+            existing.add(target)
+    if existing and os.name == "nt":
+        for pid, path in _engine_processes(None):
+            if path.parent == directory:
+                raise BlockingIOError(f"求解器环境仍在使用中（PID {pid}），请等待进程结束")
+    for target in targets:
+        if target in existing:
+            stack.callback(target.unlink, missing_ok=True)
+        else:
+            with target.open("xb") as stream:
+                stack.callback(target.unlink, missing_ok=True)
+                stream.write(content)
+
+
 @contextmanager
 def stage_runtime(source: Path, engine_hash: str, config: Path):
     from contextlib import ExitStack
@@ -128,13 +153,7 @@ def stage_runtime(source: Path, engine_hash: str, config: Path):
         verify(directory, engine_hash)
         settings.extend([b"DEFORM3_DIR=" + str(directory).encode("mbcs" if os.name == "nt" else "utf8"),
                          b"BatchQueueNumber=0", b"SimulationServerNumber=0"])
-        for folder in (root, directory, root / "Configuration"):
-            target = folder / "DEFORM_NLM_CONF"
-            if target.exists() or target.is_symlink():
-                raise ValueError(f"运行目录残留许可配置，请检查 {target}")
-            with target.open("xb") as stream:
-                stack.callback(target.unlink, missing_ok=True)
-                stream.write(b"\r\n".join(settings) + b"\r\n")
+        _stage_config(stack, directory, b"\r\n".join(settings) + b"\r\n")
         yield directory
 
 

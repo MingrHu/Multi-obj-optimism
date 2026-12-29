@@ -213,11 +213,10 @@ class ForgingTask:
         """
         self.db_files = []
         pending: List[Tuple[str, str]] = []
-        protected = set()
+        cases = {}
         if self.process_info_file and os.path.isfile(self.process_info_file):
             progress = DeformSolver(process_info_file=self.process_info_file)._load_progress()
-            protected = {item["db_path"] for item in progress["db_files"]
-                         if item.get("done") or item.get("solve") in {"review", "running"}}
+            cases = {item["db_path"]: item for item in progress["db_files"]}
         # 根据生成的key文件的名称重建结果db文件的路径
         for i, key_file in enumerate(self.key_files):
             sample_index = self.sample_indices[i] if self.sample_indices else i
@@ -226,10 +225,11 @@ class ForgingTask:
             db_file = derive_output_path(key_file, db_dir, "", "DB")
             self.db_files.append(db_file)
             check_stopped()
-            if db_file in protected:
+            case = cases.get(db_file, {})
+            if case.get("done") or case.get("solve") in {"review", "running"}:
                 continue
             if not self.dry_run:
-                recover_interrupted_db(db_file)
+                recover_interrupted_db(db_file, retry_failed=case.get("solve") == "failed")
             if not os.path.exists(db_file):
                 pending.append((key_file, db_file))
         return pending
