@@ -1141,7 +1141,6 @@ class AutomationPage(QWidget, AsyncMixin):
             "例如第二批 100 条填 101 到 200。范围同时用于生成 KEY、求解、提取和进度查询，抽样仍生成完整文件。"
         ))
         range_layout.addStretch()
-        self.sample_range_controls.setVisible(not multi)
         self.limit_sample_range.toggled.connect(self._sample_range_changed)
         self.sample_start.valueChanged.connect(self._sample_range_changed)
         self.sample_end.valueChanged.connect(self._sample_range_changed)
@@ -1158,9 +1157,11 @@ class AutomationPage(QWidget, AsyncMixin):
         options.addWidget(QLabel("并行数"))
         options.addWidget(self.parallel)
         options.addWidget(self.dry_run)
-        self.incremental.setVisible(not multi)
         options.addWidget(self.incremental)
         if multi:
+            self.incremental.setToolTip("每个样本完成全部工步后立即提取，按原样本编号排序写入 results 目录。")
+            self.dry_run.toggled.connect(self.incremental.setDisabled)
+            self.keep_checkpoints.setToolTip("全过程目标需要各工步的检查点，启动时自动勾选。")
             options.addWidget(self.keep_checkpoints)
         options.addStretch()
         execution_layout.addLayout(options)
@@ -1229,17 +1230,22 @@ class AutomationPage(QWidget, AsyncMixin):
         limited = self.limit_sample_range.isChecked()
         self.sample_start.setEnabled(limited)
         self.sample_end.setEnabled(limited)
+        if not self.busy:
+            self.progress.setRange(0, 100)
+            self.progress.setValue(0)
+            set_status(self.status_label, "not_started")
+            self.stage_label.clear()
         self.refresh_progress()
 
-    def _sample_range(self) -> dict[str, int]:
+    def _sample_range(self, *, validate_file=True) -> dict[str, int]:
         """UI 为一基闭区间，内部统一使用零基半开区间。"""
-        if self.multi or not self.limit_sample_range.isChecked():
+        if not self.limit_sample_range.isChecked():
             return {}
         start, end = self.sample_start.value(), self.sample_end.value()
         if start > end:
             raise ValueError("样本范围的起始编号不能大于结束编号")
         sample_path = Path(self.sample_path.text())
-        if sample_path.is_file():
+        if validate_file and sample_path.is_file():
             with sample_path.open(encoding="utf-8") as stream:
                 count = sum(1 for line in stream if line.strip())
             if end > count:
@@ -1543,8 +1549,10 @@ class AutomationPage(QWidget, AsyncMixin):
         self.sample_range_controls.setEnabled(not busy)
         for control in (self.sample_path, self.template_path, self.workspace_path,
                         self.solver_path, self.check_solver, self.import_solver,
-                        self.parallel, self.dry_run, self.incremental):
+                        self.parallel, self.dry_run, self.incremental, self.keep_checkpoints):
             control.setEnabled(not busy)
+        if self.multi and self.dry_run.isChecked():
+            self.incremental.setEnabled(False)
         if not busy:
             data = self.definition.currentData()
             self.delete_template_button.setEnabled(
@@ -1609,7 +1617,7 @@ class AutomationPage(QWidget, AsyncMixin):
 
         def action():
             if self.multi:
-                return definition.prepare_keys(sample, work_dir=workspace)
+                return definition.prepare_keys(sample, work_dir=workspace, **sample_range)
             return definition.prepare_keys(sample, workspace=workspace, **sample_range)
 
         self.run_async(action, self._keys_done, self._operation_failed)
@@ -1646,6 +1654,8 @@ class AutomationPage(QWidget, AsyncMixin):
         template_key = self._solver_key()
         parallel = self.parallel.value()
         incremental = self.incremental.isChecked()
+        if self.multi and not dry and any(t.in_progress for t in definition.targets):
+            self.keep_checkpoints.setChecked(True)
         checkpoints = self.keep_checkpoints.isChecked()
         self.set_busy(True, "正在执行批处理")
 
@@ -1658,6 +1668,8 @@ class AutomationPage(QWidget, AsyncMixin):
                     max_parallel_samples=parallel,
                     keep_checkpoints=checkpoints,
                     dry_run=dry,
+                    incremental=incremental,
+                    **sample_range,
                 )
                 task.prepare_parameterized_keys()
                 result = task.run()
@@ -1725,7 +1737,7 @@ class AutomationPage(QWidget, AsyncMixin):
         result = output["result"]
         completed = result.get("status") == "completed"
         set_status(self.status_label, "finished" if completed else "completed_with_issues")
-        self.stage_label.setText("批处理已结束" if completed else "批处理已结束，可筛选异常查看原因")
+        self.stage_label.setText("批处理已完成" if completed else "批处理已结束，可筛选异常查看原因")
         self.progress.setRange(0, 100)
         self.progress.setValue(100)
         self.refresh_progress(output.get("task"))
@@ -1746,10 +1758,11 @@ class AutomationPage(QWidget, AsyncMixin):
 
         def action():
             if self.multi:
-                task = definition.build(sample, work_dir=workspace, dry_run=dry)
+                task = definition.build(sample, work_dir=workspace, dry_run=dry, **sample_range)
                 from mobo.automation.solver import BatchIssues
                 try:
-                    result = definition.extract_dataset(task, result_dir=Path(workspace) / "results")
+                    _, _, results = definition.batch_paths(workspace, **sample_range)
+                    result = definition.extract_dataset(task, result_dir=results)
                 except BatchIssues:
                     return None
             else:
@@ -1762,7 +1775,7 @@ class AutomationPage(QWidget, AsyncMixin):
                 if task.status == TaskStatus.ISSUES:
                     return None
                 if task.status != TaskStatus.DONE:
-                    raise RuntimeError("后处理失败，请检查输出目录和日志")
+                    raise RuntimeError("结果提取失败，请检查工况、输出目录和日志")
                 result = task.result_path or task.result_txt_dir
             return result
 
@@ -1836,16 +1849,14 @@ class AutomationPage(QWidget, AsyncMixin):
             QMessageBox.information(self, "工况详情", f"样本 {sid} · 工步 {stage}\n{item.text()}")
 
     def _read_progress_state(self, active_task: Any) -> dict[str, Any]:
-        from mobo.common.paths import task_dir
-
         try:
             if self.multi and active_task is not None:
                 return active_task.state
             definition = self.current_definition()
             if self.multi:
-                root = (Path(self.workspace_path.text()) if definition.operations[0].get("fixed_ring_dies")
-                        else Path(task_dir(definition.task_id)))
-                path = root / "multi_operation_state.json"
+                _, path, _ = definition.batch_paths(
+                    self.workspace_path.text(), **self._sample_range(validate_file=False)
+                )
             else:
                 task = active_task or definition.build(
                     self.sample_path.text(), workspace=self.workspace_path.text(), **self._sample_range())
@@ -1901,7 +1912,7 @@ class AutomationPage(QWidget, AsyncMixin):
         if not self.busy and active_task is None and state.get("status") in {"completed", "completed_with_issues"}:
             issues = state["status"] == "completed_with_issues" or bool(failed + review + invalid + missed + prepare_failed + len(blocked))
             set_status(self.status_label, "completed_with_issues" if issues else "finished")
-            self.stage_label.setText("批处理已结束，可筛选异常查看原因" if issues else "批处理已结束")
+            self.stage_label.setText("批处理已结束，可筛选异常查看原因" if issues else "批处理已完成")
             self.progress.setRange(0, 100)
             self.progress.setValue(100)
         if rows and self.busy:

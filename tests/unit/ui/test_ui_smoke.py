@@ -2312,6 +2312,60 @@ def test_dense_panels_fit_after_shrinking_window(monkeypatch, mode):
         app.processEvents()
 
 
+def test_multi_range_for_keys_run_progress_and_extract(monkeypatch, tmp_path):
+    pytest.importorskip("PySide6")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from mobo.automation.task_collection import MultiOperationTaskDefinition
+    from mobo.automation.multi_operation import MultiOperationTask
+
+    module = importlib.import_module("work_platform.mobo_ui.app")
+    app = QApplication.instance() or QApplication([])
+    page = module.AutomationPage(module.QThreadPool.globalInstance(), multi=True)
+    template = tmp_path / "template.KEY"
+    template.write_text("REFTMP 1 20\nNDTMP 1 0 150\n")
+    sample = tmp_path / "input.tsv"
+    sample.write_text("900\n910\n920\n930\n")
+    op = {"template_key": str(template)}
+    param = {"name": "temp", "object": "workpiece", "range": [900, 930]}
+    definition = MultiOperationTaskDefinition("multi", "test", tmp_path, (dict(op, parameters=[param]), op), ())
+    page.current_definition = page.require_definition = lambda: definition
+    page.workspace_path.setText(str(tmp_path))
+    page.sample_path.setText(str(sample))
+    page.solver_path.setText("")
+    page.dry_run.setChecked(False)
+    page.run_async = lambda action, done, failed: done(action())
+    settings = module.QSettings(str(tmp_path / "options.ini"), module.QSettings.IniFormat)
+    monkeypatch.setattr(module, "QSettings", lambda: settings)
+    assert not page.sample_range_controls.isHidden() and not page.incremental.isHidden()
+    page.limit_sample_range.setChecked(True)
+    page.sample_start.setValue(2)
+    page.sample_end.setValue(3)
+    page.prepare_keys()
+    root, _, results = definition.batch_paths(tmp_path, 1, 3)
+    assert sorted(p.name for p in root.iterdir() if p.is_dir()) == ["1", "2"]
+    runs, extracts = [], []
+
+    def run(task):
+        runs.append((task.sample_indices, task.on_sample_completed is not None))
+        return task.state
+
+    monkeypatch.setattr(MultiOperationTask, "run", run)
+    monkeypatch.setattr(type(definition), "extract_dataset",
+                        lambda self, task, result_dir: extracts.append((task.sample_indices, result_dir)))
+    page.run_calculation()
+    page.incremental.setChecked(False)
+    page.run_calculation()
+    assert runs == [([1, 2], True), ([1, 2], False)]
+    page.extract_results()
+    assert extracts == [([1, 2], results)]
+    assert [page.batch_table.item(i, 0).text() for i in range(2)] == ["2", "3"]
+    page.sample_end.setValue(4)
+    assert page.batch_table.rowCount() == 0
+    page.close()
+    app.processEvents()
+
+
 def test_multi_operation_progress_counts_only_final_step(monkeypatch):
     pytest.importorskip("PySide6")
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")

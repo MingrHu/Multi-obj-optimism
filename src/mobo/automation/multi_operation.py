@@ -10,6 +10,7 @@ import shutil
 import tempfile
 import threading
 import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
@@ -19,6 +20,8 @@ import pandas as pd
 
 from mobo.common.logging import logger
 
+from .dataset_format import format_dataset_row
+from .incremental import IncrementalDataset
 from .execution_control import BatchStopped, batch_scope, current_control, check_stopped
 from .keyfile import apply_parameters, write_parameterized_key
 from .ring_placement import (
@@ -288,7 +291,7 @@ class MultiOperationTask:
         self.state_file = os.path.abspath(
             state_file or os.path.join(self.work_dir, "multi_operation_state.json")
         )
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self.samples = pd.read_csv(self.sample_file, sep="\t", header=None, dtype=str).values.tolist()
         expected = sum(len(_parameters(op)) for op in self.operations)
         if any(len(row) != expected for row in self.samples):
@@ -395,6 +398,38 @@ class MultiOperationTask:
         state["running"] = statuses.count("running")
         state["failed"] = statuses.count("failed")
         state["pending"] = statuses.count("pending")
+
+    def enable_incremental(self, extract_row, state_file, output_file):
+        """每个样本完成全部工步后写入一行，提取失败不回退求解状态。"""
+        dataset = IncrementalDataset(str(state_file), str(output_file))
+
+        def update(sample, **fields):
+            with self._lock:
+                sample.update(fields)
+                self._save()
+
+        def collect(index):
+            check_stopped()
+            sample = self.state["samples"][str(index)]
+            if sample.get("extraction") == "completed" and sample.get("row") and dataset.is_completed(index):
+                return
+            update(sample, extraction="running", extraction_error="")
+            try:
+                dataset.mark_started(index)
+                row = sample.get("row") or format_dataset_row(extract_row(self, index))
+                dataset.commit(index, row)
+            except BatchStopped:
+                update(sample, extraction="stopped")
+                raise
+            except Exception as exc:
+                update(sample, extraction="failed", extraction_error=str(exc))
+                logger.error(f"样本 {index + 1} 增量提取失败: {exc}")
+                dataset.mark_failed(index, str(exc), error_type=type(exc).__name__,
+                                    traceback_text=traceback.format_exc())
+            else:
+                update(sample, extraction="completed", row=row)
+
+        self.on_sample_completed = collect
 
     def _save(self) -> None:
         with self._lock:
@@ -956,6 +991,9 @@ class MultiOperationTask:
                     future.result()
                 except Exception as exc:
                     errors.append({"sample": futures[future], "error": str(exc)})
+        for sid, sample in self.state["samples"].items():
+            if sample.get("extraction") == "failed":
+                errors.append({"sample": int(sid), "error": sample.get("extraction_error", "")})
         self.state["status"] = ("stopped" if control is not None and control.event.is_set()
                                 else "completed_with_issues" if errors else "completed")
         self.state["errors"] = errors

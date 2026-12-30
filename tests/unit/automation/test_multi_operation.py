@@ -70,6 +70,44 @@ def _operations(tmp_path):
     ]
 
 
+def test_multi_incremental_retries_extraction_without_resolving(tmp_path, monkeypatch):
+    from mobo.automation.task_collection import MultiOperationTaskDefinition, TargetDefinition
+
+    sample = tmp_path / "sample.tsv"
+    sample.write_text("910\t810\n911\t811\n912\t812\n913\t813\n")
+    target = TargetDefinition("load", "load", "workpiece", (1, 2), in_progress=True)
+    definition = MultiOperationTaskDefinition("batch", "test", tmp_path, tuple(_operations(tmp_path)), (target,))
+    calls, solves = [], []
+
+    def extract(self, task, index):
+        assert all(op["status"] == "completed" and Path(op["checkpoint"]).exists()
+                   for op in task.state["samples"][str(index)]["operations"].values())
+        calls.append(index)
+        if index == 1 and calls.count(index) == 1:
+            raise ValueError("missing load")
+        return task.samples[index] + [index]
+
+    monkeypatch.setattr(type(definition), "extract_sample_row", extract)
+    monkeypatch.setattr(multi_operation_module, "solve_db_sync", solves.append)
+    monkeypatch.setattr(multi_operation_module, "key_to_db", lambda key, db: Path(db).touch())
+    monkeypatch.setattr(multi_operation_module, "db_to_key", lambda db, key, step: Path(key).touch())
+    monkeypatch.setattr(MultiOperationTask, "_prepare_following", lambda self, i, op, root, db: Path(db).touch())
+    opts = dict(sample_start=1, sample_end=3, incremental=True, keep_checkpoints=False, max_parallel_samples=2)
+    task = definition.build(sample, **opts)
+    assert task.run()["status"] == "completed_with_issues"
+    assert task.state["samples"]["1"]["extraction_error"] == "missing load"
+    output = tmp_path / "runs/results/range_1_3/batch_incremental_result.txt"
+    assert len(output.read_text().splitlines()) == 1
+    for _ in range(2):
+        assert definition.build(sample, **opts).run()["status"] == "completed"
+    assert sorted(calls) == [1, 1, 2]
+    assert len(solves) == 4
+    assert [float(line.split()[0]) for line in output.read_text().splitlines()] == [911, 912]
+    other = definition.build(sample, sample_start=2, sample_end=4)
+    assert other.work_dir != task.work_dir and other.on_sample_completed is None
+    assert other.state["completed"] == 0
+
+
 def test_generate_multi_operation_samples_writes_only_sample_txt(tmp_path):
     operations = _operations(tmp_path)
     path = generate_multi_operation_samples(

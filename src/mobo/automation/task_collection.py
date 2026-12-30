@@ -91,6 +91,17 @@ class MultiOperationTaskDefinition:
             include_boundaries=include_boundaries,
         )
 
+    def batch_paths(self, work_dir, sample_start=0, sample_end=None):
+        """分批时隔离工步文件和状态，交叠区间也不会共享 DB。"""
+        root = Path(work_dir) if work_dir is not None else self.run_dir
+        results = root / "results"
+        if sample_start or sample_end is not None:
+            suffix = f"_{sample_start}_{sample_end if sample_end is not None else 'end'}"
+            root = root / "ranges" / f"range{suffix}"
+            return root, root / f"multi_operation_state{suffix}.json", results / f"range{suffix}"
+        state_dir = root if self.operations[0].get("fixed_ring_dies") else task_dir(self.task_id)
+        return root, state_dir / "multi_operation_state.json", results
+
     def build(
         self,
         sample_file: str | os.PathLike[str],
@@ -99,31 +110,31 @@ class MultiOperationTaskDefinition:
         max_parallel_samples: int = 1,
         keep_checkpoints: bool = True,
         dry_run: bool = False,
+        incremental: bool = False,
         sample_start: int = 0,
         sample_end: int | None = None,
     ) -> MultiOperationTask:
         self.validate()
-        root = Path(work_dir) if work_dir is not None else self.run_dir
-        state_dir = root if self.operations[0].get("fixed_ring_dies") else task_dir(self.task_id)
-        return MultiOperationTask(
+        root, state, results = self.batch_paths(work_dir, sample_start, sample_end)
+        task = MultiOperationTask(
             self.task_id,
             str(sample_file),
             self.operation_configs(),
             str(root),
             max_parallel_samples=max_parallel_samples,
-            keep_checkpoints=keep_checkpoints,
+            keep_checkpoints=keep_checkpoints or (incremental and any(t.in_progress for t in self.targets)),
             dry_run=dry_run,
-            state_file=str(state_dir / (
-                "multi_operation_state.json"
-                if sample_start == 0 and sample_end is None
-                else (
-                    f"multi_operation_state_{sample_start}_"
-                    f"{sample_end if sample_end is not None else 'end'}.json"
-                )
-            )),
+            state_file=str(state),
             sample_start=sample_start,
             sample_end=sample_end,
         )
+        if incremental and not dry_run:
+            task.enable_incremental(
+                self.extract_sample_row,
+                results / f"{self.task_id}_incremental_dataset.json",
+                results / f"{self.task_id}_incremental_result.txt",
+            )
+        return task
 
     def prepare_keys(
         self,
